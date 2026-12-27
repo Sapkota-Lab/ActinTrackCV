@@ -47,6 +47,7 @@ from actintrack_app.manual_filament_orientation_display import (
     manual_filament_orientation_copy_text,
     manual_filament_orientation_csv,
 )
+from actintrack_app.media_capabilities import SampleMediaType, classify_media_path
 
 WINDOW_OBJECT_NAME = "manualFilamentOrientationWindow"
 ALL_LOCATIONS_TOOLTIP = "Median of all accepted local samples in the applied selection."
@@ -80,6 +81,10 @@ class ManualFilamentOrientationWindow(QMainWindow):
         self._sample_id = str(sample_id)
         self._media_path = None if media_path is None else Path(media_path)
         self._nucleus_pending_review = bool(nucleus_pending_review)
+        self._is_still_image = bool(
+            self._media_path is not None
+            and classify_media_path(self._media_path) is SampleMediaType.IMAGE
+        )
         self.setWindowTitle("Manual Filament Orientation")
         self.setMinimumSize(720, 480)
         self.resize(980, 700)
@@ -88,11 +93,13 @@ class ManualFilamentOrientationWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(6)
-        self.lbl_header = QLabel(
-            f"Sample: {sample_label or sample_id}  ·  "
-            "Source frames are 0-based original indices. "
-            "Display frames are source index + 1."
-        )
+        header = f"Sample: {sample_label or sample_id}"
+        if not self._is_still_image:
+            header += (
+                "  ·  Source frames are 0-based original indices. "
+                "Display frames are source index + 1."
+            )
+        self.lbl_header = QLabel(header)
         self.lbl_header.setWordWrap(True)
         layout.addWidget(self.lbl_header)
         self.lbl_status = QLabel("")
@@ -107,12 +114,14 @@ class ManualFilamentOrientationWindow(QMainWindow):
         filters.addWidget(self.list_tracks, stretch=1)
         range_col = QVBoxLayout()
         range_col.setSpacing(2)
-        range_col.addWidget(QLabel("Source frame start (0-based)"))
+        self.lbl_frame_start = QLabel("Source frame start (0-based)")
+        range_col.addWidget(self.lbl_frame_start)
         self.spin_start = QSpinBox()
         self.spin_start.setMinimum(0)
         self.spin_start.setMaximum(1_000_000)
         range_col.addWidget(self.spin_start)
-        range_col.addWidget(QLabel("Source frame end (0-based, inclusive)"))
+        self.lbl_frame_end = QLabel("Source frame end (0-based, inclusive)")
+        range_col.addWidget(self.lbl_frame_end)
         self.spin_end = QSpinBox()
         self.spin_end.setMinimum(0)
         self.spin_end.setMaximum(1_000_000)
@@ -133,21 +142,39 @@ class ManualFilamentOrientationWindow(QMainWindow):
         summaries.addWidget(self.lbl_equal_filaments)
         summaries.addStretch(1)
         layout.addLayout(summaries)
-        self.tbl_track_frames = _table(
-            ["Track", "Source", "Display", "Median (°)", "Count"]
-        )
-        self.tbl_coverage = _table(["Track", "Source", "Status", "Reason"])
-        self.tbl_frames = _table(
-            ["Source", "All locations (°)", "Equal filaments (°)", "Count"]
-        )
-        self.tbl_tracks = _table(
-            ["Track", "All locations (°)", "Equal frames (°)", "Count"]
-        )
+        if self._is_still_image:
+            self.tbl_track_frames = _table(["Track", "Median (°)", "Count"])
+            self.tbl_coverage = _table(["Track", "Status", "Reason"])
+            self.tbl_frames = _table(
+                ["All locations (°)", "Equal filaments (°)", "Count"]
+            )
+            self.tbl_tracks = _table(["Track", "Median (°)", "Count"])
+        else:
+            self.tbl_track_frames = _table(
+                ["Track", "Source", "Display", "Median (°)", "Count"]
+            )
+            self.tbl_coverage = _table(["Track", "Source", "Status", "Reason"])
+            self.tbl_frames = _table(
+                ["Source", "All locations (°)", "Equal filaments (°)", "Count"]
+            )
+            self.tbl_tracks = _table(
+                ["Track", "All locations (°)", "Equal frames (°)", "Count"]
+            )
         self.tabs = QTabWidget()
-        self.tabs.addTab(self.tbl_track_frames, "Track-frames")
+        self.tabs.addTab(self.tbl_track_frames, "Filaments" if self._is_still_image else "Track-frames")
         self.tabs.addTab(self.tbl_coverage, "Coverage")
         self.tabs.addTab(self.tbl_frames, "Frames")
         self.tabs.addTab(self.tbl_tracks, "Tracks")
+        if self._is_still_image:
+            for widget in (
+                self.lbl_frame_start,
+                self.spin_start,
+                self.lbl_frame_end,
+                self.spin_end,
+                self.lbl_equal_frames,
+            ):
+                widget.hide()
+            self.tabs.setTabVisible(self.tabs.indexOf(self.tbl_frames), False)
         layout.addWidget(self.tabs, stretch=1)
         actions = QHBoxLayout()
         self.btn_apply = QPushButton("Apply filter")
@@ -214,9 +241,41 @@ class ManualFilamentOrientationWindow(QMainWindow):
         names = current_manual_track_names(
             self._root, self._sample_id, display.snapshot
         )
-        _fill(
-            self.tbl_track_frames,
-            [
+        if self._is_still_image:
+            track_frame_rows = [
+                [
+                    item.track_name or names.get(item.track_id, item.track_id),
+                    _ui_degrees(item.median_angle_relative_nucleus_deg),
+                    str(item.valid_spatial_count),
+                ]
+                for item in display.track_frames
+            ]
+            coverage_rows = [
+                [
+                    names.get(row.track_id, row.track_id),
+                    row.status,
+                    row.reason,
+                ]
+                for row in display.coverage
+            ]
+            frame_rows = [
+                [
+                    _ui_degrees(item.pooled_median_deg),
+                    _ui_degrees(item.equal_filament_median_deg),
+                    str(item.accepted_local_count),
+                ]
+                for item in display.frames
+            ]
+            track_rows = [
+                [
+                    item.track_name or names.get(item.track_id, item.track_id),
+                    _ui_degrees(item.pooled_median_deg),
+                    str(item.accepted_local_count),
+                ]
+                for item in display.tracks
+            ]
+        else:
+            track_frame_rows = [
                 [
                     item.track_name or names.get(item.track_id, item.track_id),
                     str(item.source_frame_index),
@@ -225,12 +284,8 @@ class ManualFilamentOrientationWindow(QMainWindow):
                     str(item.valid_spatial_count),
                 ]
                 for item in display.track_frames
-            ],
-            tooltips=[item.track_id for item in display.track_frames],
-        )
-        _fill(
-            self.tbl_coverage,
-            [
+            ]
+            coverage_rows = [
                 [
                     names.get(row.track_id, row.track_id),
                     str(row.frame_index),
@@ -238,12 +293,8 @@ class ManualFilamentOrientationWindow(QMainWindow):
                     row.reason,
                 ]
                 for row in display.coverage
-            ],
-            tooltips=[row.track_id for row in display.coverage],
-        )
-        _fill(
-            self.tbl_frames,
-            [
+            ]
+            frame_rows = [
                 [
                     str(item.source_frame_index),
                     _ui_degrees(item.pooled_median_deg),
@@ -251,11 +302,8 @@ class ManualFilamentOrientationWindow(QMainWindow):
                     str(item.accepted_local_count),
                 ]
                 for item in display.frames
-            ],
-        )
-        _fill(
-            self.tbl_tracks,
-            [
+            ]
+            track_rows = [
                 [
                     item.track_name or names.get(item.track_id, item.track_id),
                     _ui_degrees(item.pooled_median_deg),
@@ -263,7 +311,21 @@ class ManualFilamentOrientationWindow(QMainWindow):
                     str(item.accepted_local_count),
                 ]
                 for item in display.tracks
-            ],
+            ]
+        _fill(
+            self.tbl_track_frames,
+            track_frame_rows,
+            tooltips=[item.track_id for item in display.track_frames],
+        )
+        _fill(
+            self.tbl_coverage,
+            coverage_rows,
+            tooltips=[row.track_id for row in display.coverage],
+        )
+        _fill(self.tbl_frames, frame_rows)
+        _fill(
+            self.tbl_tracks,
+            track_rows,
             tooltips=[item.track_id for item in display.tracks],
         )
         self._sync_export_buttons()

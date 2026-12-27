@@ -12,7 +12,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from actintrack_app.video_processing import MediaLoadError
+from actintrack_app.utils import IMAGE_EXTENSIONS
+from actintrack_app.video_processing import MediaLoadError, load_image
 
 
 class ManualTraceDecodeError(MediaLoadError):
@@ -114,3 +115,47 @@ class VerifiedVideoFrames:
                 f"Failed to decode {self.path.name}: {exc}"
             ) from exc
         return bool(ok), frame
+
+
+class StillImageFrame:
+    """One still image as source index 0. Uses the existing image loader."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        try:
+            frame = load_image(self.path)
+        except MediaLoadError as exc:
+            raise ManualTraceDecodeError(str(exc)) from exc
+        if frame is None or getattr(frame, "size", 0) == 0:
+            raise ManualTraceDecodeError(f"Data file has no readable image: {self.path}")
+        stored = np.ascontiguousarray(frame)
+        height, width = stored.shape[:2]
+        self._frame = stored
+        self._raw_size = (int(width), int(height))
+        self._closed = False
+
+    @property
+    def frame_count(self) -> int:
+        return 1
+
+    @property
+    def raw_size(self) -> tuple[int, int]:
+        return self._raw_size
+
+    def frame(self, frame_index: int) -> np.ndarray:
+        if self._closed:
+            raise ManualTraceDecodeError(f"Image reader is closed: {self.path}")
+        if int(frame_index) != 0:
+            raise ManualTraceDecodeError("Still images have only source index 0.")
+        return self._frame.copy()
+
+    def close(self) -> None:
+        self._closed = True
+
+
+def open_trace_source(path: str | Path) -> VerifiedVideoFrames | StillImageFrame:
+    """Open a video decoder or a still-image loader for Trace Filaments."""
+    source = Path(path)
+    if source.suffix.lower() in IMAGE_EXTENSIONS:
+        return StillImageFrame(source)
+    return VerifiedVideoFrames(source)

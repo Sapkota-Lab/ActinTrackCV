@@ -191,7 +191,7 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         self.addCleanup(_close_dialog)
         return dialog
 
-    def test_workbench_action_is_video_only_and_image_preview_still_loads(self) -> None:
+    def test_workbench_action_stays_available_for_video_and_image_preview_loads(self) -> None:
         root, sample_id, _stored = self._workspace_with_video()
         window = self._open_window(root)
         window.show()
@@ -213,8 +213,8 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
                 window._sample_media_type_for_id(str(image_row["sample_id"])),
                 SampleMediaType.IMAGE,
             )
-            self.assertTrue(window.btn_trace_filaments.isHidden())
-            self.assertFalse(window._act_trace_filaments.isEnabled())
+            self.assertFalse(window.btn_trace_filaments.isHidden())
+            self.assertTrue(window._act_trace_filaments.isEnabled())
             self.assertIsNotNone(window._base_frame)
         finally:
             window.close()

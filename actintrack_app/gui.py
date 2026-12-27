@@ -367,7 +367,7 @@ from actintrack_app.utils import (
     STATUS_UNANNOTATED,
     SCOPE_SELECTED,
 )
-from actintrack_app.video_processing import MediaLoadError, load_media_frame
+from actintrack_app.video_processing import MediaLoadError, load_image, load_media_frame
 from actintrack_app import gui_dialogs
 from actintrack_app.file_importer import set_custom_export_name
 from actintrack_app.gui_result_loaders import (
@@ -1270,14 +1270,17 @@ class MainWindow(QMainWindow):
             gui_dialogs.information(
                 self,
                 "Manual Filament Orientation",
-                "Select a video sample first.",
+                "Select a sample first.",
             )
             return
-        if self._sample_media_type_for_id(sid) is not SampleMediaType.VIDEO:
+        if self._sample_media_type_for_id(sid) not in {
+            SampleMediaType.VIDEO,
+            SampleMediaType.IMAGE,
+        }:
             gui_dialogs.information(
                 self,
                 "Manual Filament Orientation",
-                "Manual Filament Orientation is available for video samples.",
+                "Manual Filament Orientation is available for video and image samples.",
             )
             return
         from actintrack_app.manual_filament_orientation_window import (
@@ -2949,7 +2952,7 @@ class MainWindow(QMainWindow):
         """Dispatch Run Metrics by media capability.
 
         VIDEO: eligible motion and/or structural orientation, independently.
-        IMAGE: structural F-actin Orientation only.
+        IMAGE: structural F-actin Orientation, plus manual traces when eligible.
 
         Returns one of: 'unavailable', 'running', 'error', 'analyzed'.
         """
@@ -2963,7 +2966,7 @@ class MainWindow(QMainWindow):
         media_type = self._sample_media_type_for_id(sample_id)
         orientation, roi = self._saved_orientation_roi_for_sample(sample_id)
         manual_setup = None
-        if media_type is SampleMediaType.VIDEO and self._project_root is not None:
+        if media_type in {SampleMediaType.VIDEO, SampleMediaType.IMAGE} and self._project_root is not None:
             manual_setup = evaluate_manual_measurement_setup(
                 self._project_root,
                 sample_id,
@@ -3022,7 +3025,9 @@ class MainWindow(QMainWindow):
             and video_eligibility is not None
             and video_eligibility.structural_eligible
         )
-        run_manual = media_type is SampleMediaType.VIDEO and manual_ready
+        run_manual = (
+            media_type in {SampleMediaType.VIDEO, SampleMediaType.IMAGE} and manual_ready
+        )
 
         self._metrics_inflight.add(sample_id)
         self._update_metric_freshness_label()
@@ -3163,22 +3168,37 @@ class MainWindow(QMainWindow):
                     method_errors["structural"] = str(exc)
             if run_manual:
                 try:
-                    reader = VerifiedVideoFrames(path)
-                    try:
-                        raw_width, raw_height = reader.raw_size
+                    if media_type is SampleMediaType.IMAGE:
+                        raw = load_image(path)
+                        raw_height, raw_width = raw.shape[:2]
                         run_inputs = build_manual_measurement_run_inputs(
                             self._project_root,
                             sample_id,
                             source_path=path,
-                            source_frame_count=reader.frame_count,
-                            raw_width=raw_width,
-                            raw_height=raw_height,
+                            source_frame_count=1,
+                            raw_width=int(raw_width),
+                            raw_height=int(raw_height),
                             nucleus_pending_review=self._sample_nucleus_pending_review(
                                 sample_id
                             ),
                         )
-                    finally:
-                        reader.close()
+                    else:
+                        reader = VerifiedVideoFrames(path)
+                        try:
+                            raw_width, raw_height = reader.raw_size
+                            run_inputs = build_manual_measurement_run_inputs(
+                                self._project_root,
+                                sample_id,
+                                source_path=path,
+                                source_frame_count=reader.frame_count,
+                                raw_width=raw_width,
+                                raw_height=raw_height,
+                                nucleus_pending_review=self._sample_nucleus_pending_review(
+                                    sample_id
+                                ),
+                            )
+                        finally:
+                            reader.close()
                     manual = compute_and_persist_manual_measurements(
                         root=self._project_root,
                         sample_id=sample_id,
@@ -3240,7 +3260,11 @@ class MainWindow(QMainWindow):
             return "running"
         manual_ready = False
         project_root = self.__dict__.get("_project_root")
-        if self._sample_media_type_for_id(sid) is SampleMediaType.VIDEO and project_root:
+        if (
+            self._sample_media_type_for_id(sid)
+            in {SampleMediaType.VIDEO, SampleMediaType.IMAGE}
+            and project_root
+        ):
             setup = evaluate_manual_measurement_setup(
                 project_root,
                 sid,
@@ -3681,25 +3705,29 @@ class MainWindow(QMainWindow):
                 self._cropped_metric_mode = current
             self._sync_metric_mode_combo()
         self._sync_metric_settings_for_media()
-        self._sync_trace_filaments_action(not is_image)
+        self._sync_trace_filaments_action(
+            self.__dict__.get("_current_sample") is not None
+            or bool(self.__dict__.get("_current_sample_id"))
+        )
         if self.__dict__.get("btn_playback_toggle") is not None:
             self._update_playback_controls_state()
 
-    def _sync_trace_filaments_action(self, is_video: bool) -> None:
+    def _sync_trace_filaments_action(self, sample_selected: bool) -> None:
+        has_sample = self.__dict__.get("_current_sample") is not None
         button = self.__dict__.get("btn_trace_filaments")
         if button is not None:
-            button.setVisible(bool(is_video))
-            button.setEnabled(bool(is_video) and self._current_sample is not None)
+            button.setVisible(bool(sample_selected))
+            button.setEnabled(bool(sample_selected) and has_sample)
         action = self.__dict__.get("_act_trace_filaments")
         if action is not None:
-            action.setEnabled(bool(is_video) and self._current_sample is not None)
+            action.setEnabled(bool(sample_selected) and has_sample)
         manual_action = self.__dict__.get("_act_manual_filament_orientation")
         if manual_action is not None:
-            video_selected = bool(is_video) and (
+            selected = bool(sample_selected) and (
                 self.__dict__.get("_current_sample") is not None
                 or bool(self.__dict__.get("_current_sample_id"))
             )
-            manual_action.setEnabled(video_selected)
+            manual_action.setEnabled(selected)
 
     def _on_trace_filaments(self) -> None:
         from actintrack_app.manual_trace_dialog import open_trace_filaments_dialog

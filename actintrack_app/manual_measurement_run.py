@@ -66,6 +66,8 @@ from actintrack_app.scientific_calibration import (
     ANNOTATION_FIELD_SCIENTIFIC_CALIBRATION,
     SampleScientificCalibration,
 )
+from actintrack_app.utils import IMAGE_EXTENSIONS
+from actintrack_app.video_processing import MediaLoadError, load_image
 from actintrack_app.workflow_state import nucleus_requires_alignment_review
 
 
@@ -401,6 +403,23 @@ def cheap_video_geometry(path: Path) -> tuple[int, int, int] | None:
     return width, height, count
 
 
+def cheap_source_geometry(path: Path) -> tuple[int, int, int] | None:
+    """Return raw size and source count. Still images use the image loader."""
+    source = Path(path)
+    if source.suffix.lower() in IMAGE_EXTENSIONS:
+        try:
+            frame = load_image(source)
+        except (MediaLoadError, OSError, ValueError):
+            return None
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return None
+        height, width = frame.shape[:2]
+        if width <= 0 or height <= 0:
+            return None
+        return int(width), int(height), 1
+    return cheap_video_geometry(source)
+
+
 def build_manual_measurement_freshness_inputs(
     root: Path,
     sample_id: str,
@@ -410,7 +429,7 @@ def build_manual_measurement_freshness_inputs(
     fallback_frame_count: int | None = None,
 ) -> ManualMeasurementRunInputs | None:
     """Build freshness inputs from metadata and container properties only."""
-    geometry = cheap_video_geometry(source_path)
+    geometry = cheap_source_geometry(source_path)
     document = None
     try:
         document = load_manual_tracks(root, sample_id)

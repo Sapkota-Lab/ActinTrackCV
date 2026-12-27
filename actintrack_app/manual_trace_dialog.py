@@ -1,4 +1,4 @@
-"""Dedicated Trace Filaments dialog for one video sample.
+"""Dedicated Trace Filaments dialog for one video or still-image sample.
 
 Uses PyQt6, matching the existing workbench. Does not compute scientific
 measurements.
@@ -74,7 +74,8 @@ from actintrack_app.manual_measurement_settings import (
     resolved_restrict_to_analysis_region,
     save_manual_measurement_settings,
 )
-from actintrack_app.manual_trace_decode import ManualTraceDecodeError, VerifiedVideoFrames
+from actintrack_app.manual_trace_decode import ManualTraceDecodeError, open_trace_source
+from actintrack_app.media_capabilities import SampleMediaType, classify_media_path
 from actintrack_app.manual_trace_session import ManualTraceSession, ManualTraceSessionError
 from actintrack_app.manual_trace_view import (
     LetterboxView,
@@ -488,7 +489,7 @@ class TraceCanvas(QWidget):
 
 
 class TraceFilamentsDialog(QDialog):
-    """Resizable video tracing dialog."""
+    """Resizable tracing dialog for one video or still-image sample."""
 
     def __init__(
         self,
@@ -496,8 +497,9 @@ class TraceFilamentsDialog(QDialog):
         *,
         root: Path,
         sample_id: str,
-        video_path: Path,
-        orientation: OrientationState,
+        video_path: Path | None = None,
+        orientation: OrientationState | None = None,
+        media_path: Path | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName(TRACE_DIALOG_OBJECT_NAME)
@@ -505,14 +507,16 @@ class TraceFilamentsDialog(QDialog):
         self.setModal(True)
         self.resize(1180, 760)
         self.setStyleSheet(_trace_dialog_stylesheet())
-        self._orientation = orientation
-        self._reader = VerifiedVideoFrames(video_path)
+        source = Path(media_path if media_path is not None else video_path)
+        self._orientation = orientation or OrientationState()
+        self._is_still_image = classify_media_path(source) is SampleMediaType.IMAGE
+        self._reader = open_trace_source(source)
         raw_width, raw_height = self._reader.raw_size
         self.session = ManualTraceSession(
             root=root,
             sample_id=sample_id,
-            source_path=str(video_path),
-            source_filename=video_path.name,
+            source_path=str(source),
+            source_filename=source.name,
             raw_width=raw_width,
             raw_height=raw_height,
             frame_count=self._reader.frame_count,
@@ -553,11 +557,13 @@ class TraceFilamentsDialog(QDialog):
             event.accept()
             return
         if event.key() == Qt.Key.Key_Left:
-            self._step(-1)
+            if not self._is_still_image:
+                self._step(-1)
             event.accept()
             return
         if event.key() == Qt.Key.Key_Right:
-            self._step(1)
+            if not self._is_still_image:
+                self._step(1)
             event.accept()
             return
         if event.key() in {Qt.Key.Key_Delete, Qt.Key.Key_Backspace}:
@@ -678,6 +684,16 @@ class TraceFilamentsDialog(QDialog):
         for widget in (self.btn_prev, self.spin_frame, self.btn_next):
             nav.addWidget(widget)
         side_layout.addLayout(nav)
+        self._nav_widgets = (self.btn_prev, self.spin_frame, self.btn_next)
+        if self._is_still_image:
+            for widget in (
+                self.btn_missing,
+                self.btn_finish_track,
+                self.btn_reopen,
+                self.btn_accept_next,
+                *self._nav_widgets,
+            ):
+                widget.hide()
         layout.addWidget(side)
         self.btn_finish_point = QPushButton("Finish", self.canvas)
         self.btn_finish_point.setObjectName("traceFinishPoint")
@@ -758,6 +774,9 @@ class TraceFilamentsDialog(QDialog):
         if guide is not None:
             extra = f" · guide from frame {guide + 1}"
         unfinished = " · unfinished edit" if self.session.unfinished else ""
+        if self._is_still_image:
+            self.lbl_status.setText(f"{status}{unfinished}")
+            return
         self.lbl_status.setText(
             f"Frame {self.session.frame_index + 1} of {self.session.frame_count}"
             f" · {status}{extra}{unfinished}"
@@ -772,18 +791,27 @@ class TraceFilamentsDialog(QDialog):
         missing = status == STATUS_MISSING
         self.btn_add.setEnabled(not unfinished)
         self.btn_color.setEnabled(selected and not unfinished)
-        self.btn_missing.setEnabled(selected and not unfinished and not finished)
-        self.btn_finish_track.setEnabled(selected and not unfinished and not finished)
-        self.btn_reopen.setEnabled(selected and not unfinished and finished)
+        video_controls = not self._is_still_image
+        self.btn_missing.setEnabled(
+            video_controls and selected and not unfinished and not finished
+        )
+        self.btn_finish_track.setEnabled(
+            video_controls and selected and not unfinished and not finished
+        )
+        self.btn_reopen.setEnabled(
+            video_controls and selected and not unfinished and finished
+        )
         self.btn_cancel.setEnabled(editing)
         self.btn_confirm.setEnabled(editing and len(self.session.draft_points) >= 2)
-        self.btn_accept_next.setEnabled(self.session.has_eligible_pending())
+        self.btn_accept_next.setEnabled(
+            video_controls and self.session.has_eligible_pending()
+        )
         self.btn_undo.setEnabled((not unfinished) and bool(self.session.document.undo_stack))
         at_start = self.session.frame_index <= 0
         at_end = self.session.frame_index >= self.session.frame_count - 1
-        self.btn_prev.setEnabled((not unfinished) and not at_start)
-        self.btn_next.setEnabled((not unfinished) and not at_end)
-        self.spin_frame.setEnabled(not unfinished)
+        self.btn_prev.setEnabled(video_controls and (not unfinished) and not at_start)
+        self.btn_next.setEnabled(video_controls and (not unfinished) and not at_end)
+        self.spin_frame.setEnabled(video_controls and not unfinished)
         self.list_tracks.setEnabled(True)
         setup = evaluate_manual_measurement_setup(
             self.session.root,
@@ -1045,7 +1073,7 @@ class TraceFilamentsDialog(QDialog):
             if len(self.session.draft_points) >= 2:
                 self._confirm_trace()
             return
-        if self.session.has_eligible_pending():
+        if (not self._is_still_image) and self.session.has_eligible_pending():
             self._run(self.session.accept_and_next)
         return
 
@@ -1157,20 +1185,13 @@ def _point_segment_distance(
 
 
 def open_trace_filaments_dialog(window: "MainWindow") -> None:
-    """Open the video-only tracing dialog for the current workbench sample."""
+    """Open the tracing dialog for the current video or still-image sample."""
     if window._project_root is None or window._current_sample is None:
-        QMessageBox.information(window, "Trace Filaments", "Select a video sample first.")
-        return
-    if not window._sample_supports_temporal_tracking():
-        QMessageBox.information(
-            window,
-            "Trace Filaments",
-            "Trace Filaments is available for video samples only.",
-        )
+        QMessageBox.information(window, "Trace Filaments", "Select a sample first.")
         return
     path = window._sample_file_path()
     if path is None or not Path(path).is_file():
-        QMessageBox.warning(window, "Trace Filaments", "The sample video file is missing.")
+        QMessageBox.warning(window, "Trace Filaments", "The sample media file is missing.")
         return
     sample_id = str(window._current_sample["sample_id"])
     orientation = window._orientation
@@ -1179,7 +1200,7 @@ def open_trace_filaments_dialog(window: "MainWindow") -> None:
             window,
             root=Path(window._project_root),
             sample_id=sample_id,
-            video_path=Path(path),
+            media_path=Path(path),
             orientation=orientation,
         )
     except (ManualTraceDecodeError, ManualTraceSessionError) as exc:

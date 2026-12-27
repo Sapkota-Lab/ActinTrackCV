@@ -258,7 +258,7 @@ def setup_application_menus(window: "MainWindow") -> None:
     sample_menu.addAction(act_rename)
 
     act_trace = QAction("&Trace Filaments…", window)
-    act_trace.setToolTip("Trace named F-actin filaments on the current video sample.")
+    act_trace.setToolTip("Trace named F-actin filaments on the current sample.")
     act_trace.triggered.connect(window._on_trace_filaments)
     act_trace.setEnabled(False)
     sample_menu.addAction(act_trace)
@@ -270,7 +270,7 @@ def setup_application_menus(window: "MainWindow") -> None:
     analysis_menu.addAction(act_view_analysis)
     act_manual_orientation = QAction("Manual &Filament Orientation…", window)
     act_manual_orientation.setToolTip(
-        "Review saved manual Filament Orientation for the current video sample."
+        "Review saved manual Filament Orientation for the current sample."
     )
     act_manual_orientation.triggered.connect(window._on_manual_filament_orientation)
     act_manual_orientation.setEnabled(False)
