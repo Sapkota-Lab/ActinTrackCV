@@ -621,9 +621,8 @@ class ManualMeasurementRunMetricsTests(unittest.TestCase):
         QApplication.processEvents()
         self.assertEqual(load_manual_measurement_settings(root, sample_id).spacing_value, 5.0)
         self.assertTrue(dialog.btn_run_metrics.isEnabled())
-        dialog.lbl_run_outcome.setText(
-            "Run Metrics finished. Review results in Analysis > Manual Filament Orientation."
-        )
+        dialog.lbl_run_outcome.setText("Analysis → Manual Filament Orientation")
+        dialog.lbl_run_outcome.show()
         dialog.edit_spacing.setText("bad")
         dialog.edit_spacing.editingFinished.emit()
         QApplication.processEvents()
@@ -692,7 +691,8 @@ class ManualMeasurementRunMetricsTests(unittest.TestCase):
             dialog._run_metrics_from_editor()
         self.assertEqual(dispatched["count"], 1)
         self.assertIsNotNone(load_manual_measurement_snapshot(root, sample_id))
-        self.assertIn("Run Metrics finished", dialog.lbl_run_outcome.text())
+        self.assertIn("Analysis → Manual Filament Orientation", dialog.lbl_run_outcome.text())
+        self.assertRegex(dialog.lbl_measurement.text(), r"^Pooled median \d+\.\d{3}°$")
         dialog.edit_spacing.setText("6")
         dialog.edit_spacing.editingFinished.emit()
         QApplication.processEvents()

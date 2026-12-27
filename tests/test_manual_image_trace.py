@@ -233,6 +233,11 @@ class ManualImageTraceFlowTests(unittest.TestCase):
             self.assertIsNotNone(snapshot)
             assert snapshot is not None
             self.assertEqual(snapshot.run_inputs.source_frame_count, 1)
+            self.assertRegex(dialog.lbl_measurement.text(), r"^Pooled median \d+\.\d{3}°$")
+            self.assertEqual(
+                dialog.lbl_run_outcome.text(),
+                "Analysis → Manual Filament Orientation",
+            )
             self.assertTrue(draft_structural_orientation_path(root, sample_id).is_file())
             self.assertFalse(
                 draft_video_structural_orientation_path(root, sample_id).is_file()
@@ -360,6 +365,144 @@ class ManualImageTraceFlowTests(unittest.TestCase):
         self.assertEqual(inputs.source_frame_count, 1)
         self.assertEqual(inputs.raw_width, RAW_W)
         self.assertEqual(inputs.raw_height, RAW_H)
+
+    def _assert_label_fits(self, dialog: TraceFilamentsDialog, label) -> None:
+        if label.isHidden():
+            self.assertEqual(label.text(), "")
+            return
+        top = label.mapTo(dialog, label.rect().topLeft())
+        bottom = label.mapTo(dialog, label.rect().bottomRight())
+        self.assertTrue(dialog.rect().contains(top), label.text())
+        self.assertTrue(dialog.rect().contains(bottom), label.text())
+        if label.wordWrap() and label.width() > 0:
+            needed = label.heightForWidth(label.width())
+            if needed > 0:
+                self.assertGreaterEqual(label.height() + 1, needed, label.text())
+
+    def _assert_outcome_fits(self, dialog: TraceFilamentsDialog) -> None:
+        default = dialog.size()
+        for width, height in (
+            (default.width(), default.height()),
+            (dialog.minimumWidth(), dialog.minimumHeight()),
+        ):
+            dialog.resize(width, height)
+            QApplication.processEvents()
+            for label in (
+                dialog.lbl_status,
+                dialog.lbl_measurement,
+                dialog.lbl_run_outcome,
+            ):
+                self._assert_label_fits(dialog, label)
+            self.assertNotEqual(dialog.lbl_measurement.text(), dialog.lbl_run_outcome.text())
+            if dialog.lbl_measurement.text() and dialog.lbl_run_outcome.text():
+                self.assertNotIn(dialog.lbl_measurement.text(), dialog.lbl_run_outcome.text())
+
+    def test_image_outcome_and_readiness_fit_after_run(self) -> None:
+        root, sample_id, stored = self._workspace()
+        window = self._open(root)
+        try:
+            dialog = TraceFilamentsDialog(
+                window,
+                root=root,
+                sample_id=sample_id,
+                media_path=stored,
+                orientation=OrientationState(),
+            )
+            dialog.show()
+            QApplication.processEvents()
+            dialog.session.add_named_track("Cable")
+            dialog.session.begin_edit()
+            for point in PATH:
+                dialog.session.add_point(*point)
+            dialog._confirm_trace()
+            dialog.edit_spacing.setText("5")
+            dialog.edit_spacing.editingFinished.emit()
+            QApplication.processEvents()
+            with patch.object(
+                QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok
+            ):
+                dialog._run_metrics_from_editor()
+            self.assertRegex(dialog.lbl_measurement.text(), r"^Pooled median \d+\.\d{3}°$")
+            self.assertEqual(
+                dialog.lbl_run_outcome.text(),
+                "Analysis → Manual Filament Orientation",
+            )
+            self._assert_outcome_fits(dialog)
+            dialog.close()
+        finally:
+            window.close()
+
+    def test_blank_image_keeps_manual_result_and_marks_partial(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        root = tmp / "ws"
+        create_project_structure(root)
+        breed = create_condition_group(root, "WT").id
+        source = tmp / "blank.png"
+        cv2.imwrite(str(source), np.zeros((RAW_H, RAW_W, 3), dtype=np.uint8))
+        _batch, row = create_sample_from_data(root, breed, source)
+        sample_id = str(row["sample_id"])
+        stored = root / str(row["stored_path"])
+        crop = RectROI(8, 8, 48, 32)
+        ann = build_sample_annotation(
+            sample_id=sample_id,
+            group=breed,
+            batch_name=str(row.get("batch_name", "blank")),
+            batch_id=str(row.get("batch_id", "")),
+            original_file=str(row.get("original_filename", source.name)),
+            stored_raw_path=str(row.get("stored_path", "")),
+            reference_frame_index=0,
+            orientation=OrientationState(),
+            roi=crop,
+            original_dimensions={"width": RAW_W, "height": RAW_H},
+            oriented_dimensions={"width": RAW_W, "height": RAW_H},
+            review_status="approved",
+            nucleus_reference=NucleusReference(x=20.0, y=36.0),
+            cutoff_boundary=CutoffBoundary(y=36.0),
+            cell_region=CellRegion.from_rect(crop),
+        )
+        save_sample_crop_annotation(root / METADATA_DIR / CROP_METADATA_JSON, sample_id, ann)
+        window = self._open(root)
+        try:
+            dialog = TraceFilamentsDialog(
+                window,
+                root=root,
+                sample_id=sample_id,
+                media_path=stored,
+                orientation=OrientationState(),
+            )
+            dialog.show()
+            QApplication.processEvents()
+            dialog.session.add_named_track("Cable")
+            dialog.session.begin_edit()
+            for point in PATH:
+                dialog.session.add_point(*point)
+            dialog._confirm_trace()
+            dialog.edit_spacing.setText("5")
+            dialog.edit_spacing.editingFinished.emit()
+            QApplication.processEvents()
+            with patch.object(
+                QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok
+            ):
+                dialog._run_metrics_from_editor()
+            snapshot = load_manual_measurement_snapshot(root, sample_id)
+            self.assertIsNotNone(snapshot)
+            assert snapshot is not None
+            self.assertIsNotNone(snapshot.result.video.pooled_median_deg)
+            self.assertRegex(dialog.lbl_measurement.text(), r"^Pooled median \d+\.\d{3}°$")
+            self.assertEqual(
+                dialog.lbl_run_outcome.text(),
+                "Partial result. Analysis → Manual Filament Orientation",
+            )
+            errors = window.__dict__.get("_metric_method_errors_by_sample", {}).get(
+                sample_id, {}
+            )
+            self.assertIn("structural", errors)
+            self.assertNotIn("manual", errors)
+            self._assert_outcome_fits(dialog)
+            dialog.close()
+        finally:
+            window.close()
 
 
 if __name__ == "__main__":

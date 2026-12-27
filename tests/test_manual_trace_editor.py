@@ -416,6 +416,7 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         self.assertIn("5 px", dialog.lbl_spacing_help.text())
         self.assertEqual(dialog.edit_spacing.text(), "")
         self.assertEqual(dialog.chk_restrict_region.text(), "Limit to analysis region")
+        self.assertEqual(dialog.btn_accept_next.text(), "Accept && Next")
         self.assertFalse(dialog.btn_accept_next.isEnabled())
         self.assertFalse(dialog.btn_undo.isEnabled())
         self.assertFalse(dialog.btn_confirm.isEnabled())
@@ -757,8 +758,79 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
                 QApplication.processEvents()
             snapshot = load_manual_measurement_snapshot(root, sample_id)
             self.assertIsNotNone(snapshot)
-            self.assertIn("Analysis > Manual Filament Orientation", dialog.lbl_run_outcome.text())
+            self.assertIn(
+                "Analysis → Manual Filament Orientation",
+                dialog.lbl_run_outcome.text(),
+            )
+            self.assertRegex(dialog.lbl_measurement.text(), r"^Pooled median \d+\.\d{3}°$")
+            self.assertNotEqual(dialog.lbl_measurement.text(), dialog.lbl_run_outcome.text())
             self.assertTrue(info.called)
+            dialog.session.cancel_edit()
+            dialog.close()
+        finally:
+            window.close()
+
+    def _assert_label_fits(self, dialog: TraceFilamentsDialog, label) -> None:
+        if label.isHidden():
+            self.assertEqual(label.text(), "")
+            return
+        top = label.mapTo(dialog, label.rect().topLeft())
+        bottom = label.mapTo(dialog, label.rect().bottomRight())
+        self.assertTrue(dialog.rect().contains(top), label.text())
+        self.assertTrue(dialog.rect().contains(bottom), label.text())
+        if label.wordWrap() and label.width() > 0:
+            needed = label.heightForWidth(label.width())
+            if needed > 0:
+                self.assertGreaterEqual(label.height() + 1, needed, label.text())
+
+    def test_video_outcome_and_readiness_fit_at_default_and_minimum_height(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        self._annotate_for_manual_metrics(root, sample_id, stored)
+        window = self._open_window(root)
+        try:
+            dialog = TraceFilamentsDialog(
+                window,
+                root=root,
+                sample_id=sample_id,
+                media_path=stored,
+                orientation=OrientationState(),
+            )
+            dialog.show()
+            QApplication.processEvents()
+            dialog.session.add_named_track("Cable")
+            dialog.session.begin_edit()
+            dialog.session.add_point(10.0, 12.0)
+            dialog.session.add_point(28.0, 20.0)
+            dialog.session.add_point(40.0, 30.0)
+            dialog._confirm_trace()
+            dialog.edit_spacing.setText("5")
+            dialog.edit_spacing.editingFinished.emit()
+            QApplication.processEvents()
+            with patch.object(
+                QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok
+            ):
+                dialog._run_metrics_from_editor()
+            self.assertEqual(dialog.btn_accept_next.text(), "Accept && Next")
+            self.assertRegex(dialog.lbl_measurement.text(), r"^Pooled median \d+\.\d{3}°$")
+            self.assertIn(
+                "Analysis → Manual Filament Orientation",
+                dialog.lbl_run_outcome.text(),
+            )
+            self.assertNotEqual(dialog.lbl_measurement.text(), dialog.lbl_run_outcome.text())
+            self.assertNotIn(dialog.lbl_measurement.text(), dialog.lbl_run_outcome.text())
+            default = dialog.size()
+            for width, height in (
+                (default.width(), default.height()),
+                (dialog.minimumWidth(), dialog.minimumHeight()),
+            ):
+                dialog.resize(width, height)
+                QApplication.processEvents()
+                for label in (
+                    dialog.lbl_status,
+                    dialog.lbl_measurement,
+                    dialog.lbl_run_outcome,
+                ):
+                    self._assert_label_fits(dialog, label)
             dialog.session.cancel_edit()
             dialog.close()
         finally:

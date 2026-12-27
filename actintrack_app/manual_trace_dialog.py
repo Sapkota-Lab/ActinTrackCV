@@ -38,6 +38,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -102,6 +103,7 @@ TRACE_SIDE_PANE_WIDTH = 255
 TRACE_DIALOG_OBJECT_NAME = "traceFilamentsDialog"
 TRACE_SIDE_PANE_OBJECT_NAME = "traceFilamentsSidePane"
 FINISH_BUTTON_OFFSET = (16, -28)
+MANUAL_ANALYSIS_PATH = "Analysis → Manual Filament Orientation"
 STATUS_LABELS = {
     STATUS_NOT_STARTED: "not started",
     STATUS_PENDING: "pending",
@@ -182,6 +184,18 @@ def _status_text(status: str | None) -> str:
     if not status:
         return "no filament"
     return STATUS_LABELS.get(status, status.replace("_", " "))
+
+
+def _fit_wrapped_label(label: QLabel) -> None:
+    label.setWordWrap(True)
+    policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+    policy.setHeightForWidth(True)
+    label.setSizePolicy(policy)
+
+
+def _set_wrapped_text(label: QLabel, text: str) -> None:
+    label.setText(text)
+    label.updateGeometry()
 
 
 def _swatch_icon(color: str) -> QIcon:
@@ -585,14 +599,14 @@ class TraceFilamentsDialog(QDialog):
         side_layout.setContentsMargins(8, 8, 8, 8)
         side_layout.setSpacing(6)
         self.lbl_status = QLabel("")
-        self.lbl_status.setWordWrap(True)
+        _fit_wrapped_label(self.lbl_status)
         side_layout.addWidget(self.lbl_status)
         self.lbl_spacing = QLabel("Sample spacing")
         side_layout.addWidget(self.lbl_spacing)
         self.lbl_spacing_help = QLabel(
             "Distance between angle measurements along the trace. Example: 5 px."
         )
-        self.lbl_spacing_help.setWordWrap(True)
+        _fit_wrapped_label(self.lbl_spacing_help)
         side_layout.addWidget(self.lbl_spacing_help)
         settings_row = QHBoxLayout()
         self.edit_spacing = QLineEdit()
@@ -609,9 +623,14 @@ class TraceFilamentsDialog(QDialog):
         )
         side_layout.addWidget(self.chk_restrict_region)
         self.lbl_measurement = QLabel("")
-        self.lbl_measurement.setWordWrap(True)
+        _fit_wrapped_label(self.lbl_measurement)
         side_layout.addWidget(self.lbl_measurement)
+        self.lbl_run_outcome = QLabel("")
+        _fit_wrapped_label(self.lbl_run_outcome)
+        self.lbl_run_outcome.hide()
+        side_layout.addWidget(self.lbl_run_outcome)
         self.list_tracks = QListWidget()
+        self.list_tracks.setMinimumHeight(48)
         self.list_tracks.currentItemChanged.connect(self._on_track_selected)
         self.list_tracks.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list_tracks.customContextMenuRequested.connect(self._on_track_context_menu)
@@ -640,7 +659,7 @@ class TraceFilamentsDialog(QDialog):
         self.btn_reopen = QPushButton("Reopen")
         self.btn_cancel = QPushButton("Cancel Edit")
         self.btn_confirm = QPushButton("Confirm Trace")
-        self.btn_accept_next = QPushButton("Accept & Next")
+        self.btn_accept_next = QPushButton("Accept && Next")
         self.btn_undo = QPushButton("Undo")
         self.btn_run_metrics = QPushButton("Run Metrics")
         actions = (
@@ -666,9 +685,6 @@ class TraceFilamentsDialog(QDialog):
         self.btn_run_metrics.setDefault(False)
         grid.addWidget(self.btn_run_metrics, 4, 0, 1, 2)
         side_layout.addLayout(grid)
-        self.lbl_run_outcome = QLabel("")
-        self.lbl_run_outcome.setWordWrap(True)
-        side_layout.addWidget(self.lbl_run_outcome)
         nav = QHBoxLayout()
         self.btn_prev = QPushButton("◀")
         self.btn_next = QPushButton("▶")
@@ -777,11 +793,12 @@ class TraceFilamentsDialog(QDialog):
             extra = f" · guide from frame {guide + 1}"
         unfinished = " · unfinished edit" if self.session.unfinished else ""
         if self._is_still_image:
-            self.lbl_status.setText(f"{status}{unfinished}")
+            _set_wrapped_text(self.lbl_status, f"{status}{unfinished}")
             return
-        self.lbl_status.setText(
+        _set_wrapped_text(
+            self.lbl_status,
             f"Frame {self.session.frame_index + 1} of {self.session.frame_count}"
-            f" · {status}{extra}{unfinished}"
+            f" · {status}{extra}{unfinished}",
         )
 
     def _update_controls(self) -> None:
@@ -997,8 +1014,8 @@ class TraceFilamentsDialog(QDialog):
                 or self.lbl_measurement.text()
                 or "Manual measurement setup is incomplete."
             )
-            self.lbl_measurement.setText(reason)
-            self.lbl_run_outcome.setText(reason)
+            _set_wrapped_text(self.lbl_measurement, reason)
+            self._set_run_outcome("")
             QMessageBox.information(self, "Run Metrics", reason)
             self._update_controls()
             return
@@ -1009,32 +1026,42 @@ class TraceFilamentsDialog(QDialog):
         )
         if not setup.eligible:
             reason = setup.reason or "Manual measurement setup is incomplete."
-            self.lbl_measurement.setText(reason)
-            self.lbl_run_outcome.setText(reason)
+            _set_wrapped_text(self.lbl_measurement, reason)
+            self._set_run_outcome("")
             QMessageBox.information(self, "Run Metrics", reason)
             self._update_controls()
             return
         workbench = self._workbench()
         if workbench is None:
             message = "Open Trace Filaments from the workbench to Run Metrics."
-            self.lbl_run_outcome.setText(message)
+            self._set_run_outcome(message)
             QMessageBox.warning(self, "Run Metrics", message)
             return
         status = workbench.run_metrics_for_sample_id(
             self.session.sample_id, show_dialog_on_block=True
         )
         self._refresh()
-        if status == "analyzed":
-            outcome = "Run Metrics finished."
+        manual_ok = self._manual_result_is_current()
+        method_errors = {}
+        if workbench is not None:
+            method_errors = (
+                workbench.__dict__.get("_metric_method_errors_by_sample") or {}
+            ).get(self.session.sample_id, {})
+        automatic_failed = any(key != "manual" for key in method_errors)
+        if status == "analyzed" and manual_ok and not automatic_failed:
+            outcome = MANUAL_ANALYSIS_PATH
+        elif manual_ok and (status == "error" or automatic_failed):
+            outcome = f"Partial result. {MANUAL_ANALYSIS_PATH}"
+        elif status == "analyzed":
+            outcome = MANUAL_ANALYSIS_PATH
         elif status == "error":
             outcome = "Run Metrics finished with errors."
         elif status == "running":
             outcome = "Run Metrics is already running."
         else:
             outcome = "Run Metrics could not start."
-        path = "Review results in Analysis > Manual Filament Orientation."
-        self.lbl_run_outcome.setText(f"{outcome} {path}")
-        QMessageBox.information(self, "Run Metrics", f"{outcome}\n{path}")
+        self._set_run_outcome(outcome)
+        QMessageBox.information(self, "Run Metrics", outcome)
 
     def _on_canvas_click(self, x: float, y: float) -> None:
         if not self.session.editing:
@@ -1140,8 +1167,8 @@ class TraceFilamentsDialog(QDialog):
         spacing, field_error = self._parsed_spacing_field()
         if field_error is not None:
             self._settings_commit_error = field_error
-            self.lbl_measurement.setText(field_error)
-            self.lbl_run_outcome.setText("")
+            _set_wrapped_text(self.lbl_measurement, field_error)
+            self._set_run_outcome("")
             self._update_controls()
             return False
         unit = str(self.combo_spacing_unit.currentData() or SPACING_UNIT_PX)
@@ -1156,20 +1183,39 @@ class TraceFilamentsDialog(QDialog):
             )
         except (OSError, ValueError) as exc:
             self._settings_commit_error = str(exc)
-            self.lbl_measurement.setText(str(exc))
-            self.lbl_run_outcome.setText("")
+            _set_wrapped_text(self.lbl_measurement, str(exc))
+            self._set_run_outcome("")
             self._update_controls()
             return False
         self._settings_commit_error = None
-        self.lbl_run_outcome.setText("")
+        self._set_run_outcome("")
         self._update_measurement_status()
         self._update_controls()
         return True
 
+    def _set_run_outcome(self, text: str) -> None:
+        _set_wrapped_text(self.lbl_run_outcome, text)
+        self.lbl_run_outcome.setVisible(bool(text))
+
+    def _manual_result_is_current(self) -> bool:
+        inputs = build_manual_measurement_freshness_inputs(
+            self.session.root,
+            self.session.sample_id,
+            source_path=Path(self.session.source_path),
+            fallback_frame_count=self.session.frame_count,
+        )
+        freshness = evaluate_manual_measurement_freshness(
+            self.session.root, self.session.sample_id, inputs
+        )
+        return (
+            freshness.freshness == FRESHNESS_CURRENT
+            and freshness.video_median_deg is not None
+        )
+
     def _update_measurement_status(self) -> None:
         input_error = self._current_settings_input_error()
         if input_error is not None:
-            self.lbl_measurement.setText(input_error)
+            _set_wrapped_text(self.lbl_measurement, input_error)
             return
         setup = evaluate_manual_measurement_setup(
             self.session.root,
@@ -1177,8 +1223,9 @@ class TraceFilamentsDialog(QDialog):
             document=self.session.document,
         )
         if not setup.eligible:
-            self.lbl_measurement.setText(
-                setup.reason or "Manual measurement setup is incomplete."
+            _set_wrapped_text(
+                self.lbl_measurement,
+                setup.reason or "Manual measurement setup is incomplete.",
             )
             return
         inputs = build_manual_measurement_freshness_inputs(
@@ -1191,16 +1238,19 @@ class TraceFilamentsDialog(QDialog):
             self.session.root, self.session.sample_id, inputs
         )
         if freshness.freshness == FRESHNESS_STALE:
-            self.lbl_measurement.setText("Manual measurements are stale.")
+            _set_wrapped_text(self.lbl_measurement, "Manual measurements are stale.")
             return
         if freshness.freshness != FRESHNESS_CURRENT:
-            self.lbl_measurement.setText(freshness.reason or "Manual measurements unavailable.")
+            _set_wrapped_text(
+                self.lbl_measurement,
+                freshness.reason or "Manual measurements unavailable.",
+            )
             return
         median = freshness.video_median_deg
         if median is None:
-            self.lbl_measurement.setText("Manual measurements unavailable.")
+            _set_wrapped_text(self.lbl_measurement, "Manual measurements unavailable.")
             return
-        self.lbl_measurement.setText(f"Manual median {median}°")
+        _set_wrapped_text(self.lbl_measurement, f"Pooled median {float(median):.3f}°")
 
     def _text_edit_has_focus(self) -> bool:
         widget = self.focusWidget()

@@ -3130,6 +3130,20 @@ class MainWindow(QMainWindow):
                         method_errors["motion"] = "; ".join(compute.error_messages)
                     elif motion_failed:
                         method_errors["motion"] = "Motion metrics failed"
+                    if media_type is SampleMediaType.IMAGE and compute.had_error:
+                        structural_failed = True
+                        reason = ""
+                        if compute.orientation is not None:
+                            reason = str(compute.orientation.failure_reason or "")
+                        method_errors["structural"] = (
+                            reason
+                            or (
+                                "; ".join(compute.error_messages)
+                                if compute.error_messages
+                                else ""
+                            )
+                            or "Structural orientation failed"
+                        )
                 except Exception as exc:
                     had_error = True
                     motion_failed = True
