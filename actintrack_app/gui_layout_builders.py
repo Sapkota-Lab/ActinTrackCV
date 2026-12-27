@@ -366,8 +366,14 @@ class _SampleResultsPairedValueLabel(QLabel):
         if self.width() <= 0:
             return
         needed = max(self.fontMetrics().height(), self.heightForWidth(self.width()))
-        if self.minimumHeight() != needed:
-            self.setMinimumHeight(needed)
+        if self.minimumHeight() == needed:
+            return
+        self.setMinimumHeight(needed)
+        self.updateGeometry()
+        parent = self.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            parent.layout().invalidate()
+            parent.layout().activate()
 
 
 def populate_sample_results_rows(

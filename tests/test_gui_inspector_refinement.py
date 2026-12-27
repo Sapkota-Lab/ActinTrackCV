@@ -379,15 +379,25 @@ class SampleResultsSpacingTests(unittest.TestCase):
                 primary_bottom = primary.mapTo(host, QPoint(0, primary.height())).y()
                 secondary_top = secondary.mapTo(host, QPoint(0, 0)).y()
                 pair_gap = secondary_top - primary_bottom
-                self.assertGreaterEqual(pair_gap, 0)
-                self.assertLessEqual(pair_gap, values_layout.spacing() + 1)
+                detail = (
+                    f"{metric_label.text()}: gap={pair_gap} "
+                    f"primary={primary.geometry().getRect()} "
+                    f"hfw={primary.heightForWidth(primary.width())} "
+                    f"secondary={secondary.geometry().getRect()} "
+                    f"hfw={secondary.heightForWidth(secondary.width())} "
+                    f"inspector={win._inspector_host.width()}"
+                )
+                self.assertGreaterEqual(pair_gap, 0, detail)
+                self.assertLessEqual(pair_gap, values_layout.spacing() + 1, detail)
                 self.assertGreaterEqual(
                     primary.height(),
                     primary.heightForWidth(primary.width()),
+                    detail,
                 )
                 self.assertGreaterEqual(
                     secondary.height(),
                     secondary.heightForWidth(secondary.width()),
+                    detail,
                 )
             self.assertIn(f"font-size: {FONT_SIZE_HINT}px", STYLE_SAMPLE_RESULTS_LABEL)
             self.assertIn(f"font-size: {FONT_SIZE_HINT}px", STYLE_SAMPLE_RESULTS_VALUE)
