@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -102,6 +103,278 @@ def load_cropped_frames_from_video(
             "Data file must contain at least 2 readable frames for preview."
         )
     return frames
+
+
+DECODE_STATUS_COMPLETE = "complete"
+DECODE_STATUS_TRUNCATED = "truncated"
+DECODE_STATUS_COUNT_MISMATCH = "count_mismatch"
+DECODE_STATUS_UNKNOWN_COVERAGE = "unknown_coverage"
+DECODE_STATUS_EMPTY = "empty"
+DECODE_STATUS_OPEN_FAILED = "open_failed"
+DECODE_STATUS_DECODE_ERROR = "decode_error"
+DECODE_STATUS_CROP_GEOMETRY_REJECTED = "crop_geometry_rejected"
+
+
+@dataclass(frozen=True)
+class IndexedDecodedCrop:
+    """One sequentially decoded crop, identified by its original frame index."""
+
+    frame_index: int
+    crop: np.ndarray | None
+    decoded: bool
+    failure_reason: str = ""
+
+
+@dataclass(frozen=True)
+class SequentialIndexedCropDecodeResult:
+    """Terminal diagnostics for sequential indexed crop decoding."""
+
+    frames: tuple[IndexedDecodedCrop, ...]
+    reported_frame_count: int | None
+    decoded_frame_count: int
+    terminal_status: str
+    terminal_reason: str = ""
+    crop_roi: RectROI | None = None
+
+
+class CropGeometryError(ValueError):
+    """Raised when RectROI.clamp would change the measurement crop."""
+
+
+def reported_frame_count_from_capture(cap: Any) -> int | None:
+    """Return a positive decoder-reported count, otherwise unknown."""
+    try:
+        raw_count = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        numeric = float(raw_count)
+    except (TypeError, ValueError, OverflowError, cv2.error):
+        return None
+    if not math.isfinite(numeric):
+        return None
+    try:
+        count = int(numeric)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if count > 0:
+        return count
+    return None
+
+
+def validate_effective_crop_geometry(
+    roi: RectROI,
+    *,
+    frame_width: int,
+    frame_height: int,
+) -> RectROI:
+    """Reject crops whose origin or size would change under RectROI.clamp.
+
+    ``crop_rect_roi`` clamps silently. ``RectROI.clamp`` can move the origin
+    without changing width/height, which would shift crop-local coordinates.
+    """
+    requested = RectROI(int(roi.x), int(roi.y), int(roi.width), int(roi.height))
+    if requested.width <= 0 or requested.height <= 0:
+        raise CropGeometryError(
+            "Crop width and height must be positive; "
+            f"got {requested.width}x{requested.height}."
+        )
+    if requested.x < 0 or requested.y < 0:
+        raise CropGeometryError(
+            "Crop origin is outside the oriented frame: "
+            f"({requested.x}, {requested.y})."
+        )
+    clamped = requested.clamp(int(frame_width), int(frame_height))
+    if (
+        clamped.x != requested.x
+        or clamped.y != requested.y
+        or clamped.width != requested.width
+        or clamped.height != requested.height
+    ):
+        raise CropGeometryError(
+            "Crop geometry would change under clamp: "
+            f"requested ({requested.x}, {requested.y}, "
+            f"{requested.width}, {requested.height}) on "
+            f"{int(frame_width)}x{int(frame_height)} frame, "
+            f"effective ({clamped.x}, {clamped.y}, "
+            f"{clamped.width}, {clamped.height})."
+        )
+    return requested
+
+
+def _frame_is_decodable(frame: Any) -> bool:
+    if frame is None:
+        return False
+    try:
+        array = np.asarray(frame)
+    except (TypeError, ValueError):
+        return False
+    if array.size == 0 or array.ndim not in (2, 3):
+        return False
+    if array.shape[0] <= 0 or array.shape[1] <= 0:
+        return False
+    if array.ndim == 2:
+        return True
+    return int(array.shape[2]) == 3
+
+
+def _terminal_status_for_counts(
+    *,
+    reported_frame_count: int | None,
+    decoded_frame_count: int,
+    presented_frame_count: int,
+    stopped_early_error: bool,
+) -> tuple[str, str]:
+    if stopped_early_error:
+        return (
+            DECODE_STATUS_DECODE_ERROR,
+            "Decoder failed before a complete sequential read.",
+        )
+    if presented_frame_count == 0:
+        return DECODE_STATUS_EMPTY, "Video contained no decoded frames."
+    if reported_frame_count is None:
+        return (
+            DECODE_STATUS_UNKNOWN_COVERAGE,
+            "Reported frame count is unknown; coverage cannot be confirmed.",
+        )
+    if decoded_frame_count == reported_frame_count and presented_frame_count == (
+        reported_frame_count
+    ):
+        return DECODE_STATUS_COMPLETE, ""
+    if presented_frame_count < reported_frame_count:
+        return (
+            DECODE_STATUS_TRUNCATED,
+            "Decoded fewer frames than the reported frame count.",
+        )
+    return (
+        DECODE_STATUS_COUNT_MISMATCH,
+        "Decoded frame coverage does not match the reported frame count.",
+    )
+
+
+def read_indexed_cropped_frames_from_video(
+    video_path: Path,
+    orientation: OrientationState,
+    roi_oriented: RectROI,
+) -> SequentialIndexedCropDecodeResult:
+    """Sequentially decode, orient, and crop frames with stable indices.
+
+    This reader is for structural video orientation. It does not replace
+    ``load_cropped_frames_from_video`` and does not query playback FPS or
+    acquisition timing.
+    """
+    path = Path(video_path)
+    if path.suffix.lower() not in VIDEO_EXTENSIONS:
+        return SequentialIndexedCropDecodeResult(
+            frames=(),
+            reported_frame_count=None,
+            decoded_frame_count=0,
+            terminal_status=DECODE_STATUS_OPEN_FAILED,
+            terminal_reason=(
+                "Only AVI and MP4 data files are supported for video "
+                "structural orientation."
+            ),
+            crop_roi=roi_oriented,
+        )
+
+    cap = cv2.VideoCapture(str(path))
+    indexed: list[IndexedDecodedCrop] = []
+    reported: int | None = None
+    decoded_count = 0
+    presented_count = 0
+    stopped_early_error = False
+    terminal_status = DECODE_STATUS_DECODE_ERROR
+    terminal_reason = ""
+    try:
+        if not cap.isOpened():
+            return SequentialIndexedCropDecodeResult(
+                frames=(),
+                reported_frame_count=None,
+                decoded_frame_count=0,
+                terminal_status=DECODE_STATUS_OPEN_FAILED,
+                terminal_reason=f"Cannot open data file: {path}",
+                crop_roi=roi_oriented,
+            )
+
+        reported = reported_frame_count_from_capture(cap)
+        frame_index = 0
+        while True:
+            try:
+                ok, frame = cap.read()
+            except cv2.error as exc:
+                stopped_early_error = True
+                terminal_reason = f"Decoder error at frame {frame_index}: {exc}"
+                break
+            if not ok or frame is None:
+                break
+
+            presented_count += 1
+            if not _frame_is_decodable(frame):
+                indexed.append(
+                    IndexedDecodedCrop(
+                        frame_index=frame_index,
+                        crop=None,
+                        decoded=False,
+                        failure_reason="Decoded frame is empty or malformed.",
+                    )
+                )
+                frame_index += 1
+                continue
+
+            try:
+                oriented = apply_orientation(frame, orientation)
+                validated_roi = validate_effective_crop_geometry(
+                    roi_oriented,
+                    frame_width=int(oriented.shape[1]),
+                    frame_height=int(oriented.shape[0]),
+                )
+                cropped = crop_rect_roi(oriented, validated_roi)
+            except CropGeometryError as exc:
+                return SequentialIndexedCropDecodeResult(
+                    frames=tuple(indexed),
+                    reported_frame_count=reported,
+                    decoded_frame_count=decoded_count,
+                    terminal_status=DECODE_STATUS_CROP_GEOMETRY_REJECTED,
+                    terminal_reason=str(exc),
+                    crop_roi=roi_oriented,
+                )
+            except Exception as exc:
+                indexed.append(
+                    IndexedDecodedCrop(
+                        frame_index=frame_index,
+                        crop=None,
+                        decoded=False,
+                        failure_reason=f"Failed to orient or crop frame: {exc}",
+                    )
+                )
+                frame_index += 1
+                continue
+
+            indexed.append(
+                IndexedDecodedCrop(
+                    frame_index=frame_index,
+                    crop=cropped,
+                    decoded=True,
+                )
+            )
+            decoded_count += 1
+            frame_index += 1
+
+        terminal_status, count_reason = _terminal_status_for_counts(
+            reported_frame_count=reported,
+            decoded_frame_count=decoded_count,
+            presented_frame_count=presented_count,
+            stopped_early_error=stopped_early_error,
+        )
+        if not terminal_reason:
+            terminal_reason = count_reason
+        return SequentialIndexedCropDecodeResult(
+            frames=tuple(indexed),
+            reported_frame_count=reported,
+            decoded_frame_count=decoded_count,
+            terminal_status=terminal_status,
+            terminal_reason=terminal_reason,
+            crop_roi=roi_oriented,
+        )
+    finally:
+        cap.release()
 
 
 def load_cropped_frame_from_image(
