@@ -48,6 +48,13 @@ ORIENTATION_COLUMN_TOOLTIP = (
     "Condition Group values are means of capable sample medians."
 )
 SAMPLE_ORIENTATION_TOOLTIP = "Median of contributing angles."
+VIDEO_ORIENTATION_POOLED_TOOLTIP = (
+    "Pooled median of all local angles from scientifically valid frames."
+)
+VIDEO_ORIENTATION_EQUAL_FRAME_TOOLTIP = (
+    "Equal-frame median of per-frame medians from scientifically valid frames. "
+    "Frames are not treated as specimens."
+)
 ALL_CONDITION_GROUPS_LABEL = "All Condition Groups"
 ALL_CONDITION_GROUPS_ID = ""
 ANALYSIS_TAB_CONDITION_GROUPS = "Condition Groups"
@@ -66,6 +73,8 @@ PRIMARY_SUMMARY_HEADERS = [
     "Toward Nucleus (px/frame)",
     "Toward Nucleus (µm/s)",
     "F-actin Orientation (°)",
+    "Video F-actin Orientation pooled median (°)",
+    "Video F-actin Orientation equal-frame median (°)",
 ]
 SAMPLE_DETAIL_HEADERS = [
     "Condition Group",
@@ -78,6 +87,8 @@ SAMPLE_DETAIL_HEADERS = [
     "Toward Nucleus (px/frame)",
     "Toward Nucleus (µm/s)",
     "F-actin Orientation (°)",
+    "Video F-actin Orientation pooled median (°)",
+    "Video F-actin Orientation equal-frame median (°)",
 ]
 # Column indices for primary metric cells in Sample Details.
 SAMPLE_DETAIL_METRIC_COLUMNS: dict[int, MetricId] = {
@@ -88,6 +99,8 @@ SAMPLE_DETAIL_METRIC_COLUMNS: dict[int, MetricId] = {
     7: MetricId.TOWARD_NUCLEUS,
     8: MetricId.TOWARD_NUCLEUS,
     9: MetricId.ORIENTATION,
+    10: MetricId.VIDEO_ORIENTATION,
+    11: MetricId.VIDEO_ORIENTATION,
 }
 COMPARISON_HEADERS = [
     "Rank",
@@ -99,6 +112,8 @@ COMPARISON_HEADERS = [
     "Toward Nucleus (px/frame)",
     "Toward Nucleus (µm/s)",
     "F-actin Orientation (°)",
+    "Video F-actin Orientation pooled median (°)",
+    "Video F-actin Orientation equal-frame median (°)",
 ]
 HISTORICAL_SUMMARY_HEADERS = [
     "Condition Group",
@@ -544,6 +559,20 @@ class AnalysisViewWidget(QWidget):
                 ori_tip = orientation_group_tooltip(
                     row.samples_with_orientation_results
                 )
+            video_pooled_text, video_pooled_tip = _fmt_group_metric(
+                row.avg_video_orientation_pooled_median_deg,
+                row.samples_with_video_orientation_results,
+                places=2,
+            )
+            video_equal_text, video_equal_tip = _fmt_group_metric(
+                row.avg_video_orientation_equal_frame_median_deg,
+                row.samples_with_video_orientation_results,
+                places=2,
+            )
+            if row.avg_video_orientation_pooled_median_deg is not None:
+                video_pooled_tip = VIDEO_ORIENTATION_POOLED_TOOLTIP
+            if row.avg_video_orientation_equal_frame_median_deg is not None:
+                video_equal_tip = VIDEO_ORIENTATION_EQUAL_FRAME_TOOLTIP
             values: list[tuple[str, Any, bool, str]] = [
                 (row.breed, row.breed, False, ""),
                 (str(row.sample_count), row.sample_count, True, ""),
@@ -569,6 +598,18 @@ class AnalysisViewWidget(QWidget):
                 ),
                 (tn_text, row.avg_toward_nucleus_velocity, True, tn_tip),
                 (ori_text, row.avg_orientation_median_deg, True, ori_tip),
+                (
+                    video_pooled_text,
+                    row.avg_video_orientation_pooled_median_deg,
+                    True,
+                    video_pooled_tip,
+                ),
+                (
+                    video_equal_text,
+                    row.avg_video_orientation_equal_frame_median_deg,
+                    True,
+                    video_equal_tip,
+                ),
             ]
             for c, (text, sort_value, numeric, tooltip) in enumerate(values):
                 _set_table_cell(
@@ -596,6 +637,13 @@ class AnalysisViewWidget(QWidget):
             tn_missing = m.toward_nucleus_velocity is None
             tn_px_missing = m.toward_nucleus_px_per_frame is None
             ori_missing = m.orientation_median_deg is None
+            video_pooled_missing = m.video_orientation_pooled_median_deg is None
+            video_equal_missing = m.video_orientation_equal_frame_median_deg is None
+            video_tip = (
+                m.video_orientation_failure_reason
+                or m.video_orientation_coverage_text
+                or VIDEO_ORIENTATION_POOLED_TOOLTIP
+            )
             sample_tip = row.sample_label
             sample_id = str((row.sample_ids or ("",))[0]).strip()
             if sample_id:
@@ -646,6 +694,22 @@ class AnalysisViewWidget(QWidget):
                     True,
                     NUCLEUS_REQUIRED_TIP if ori_missing else SAMPLE_ORIENTATION_TOOLTIP,
                 ),
+                (
+                    _fmt_float(m.video_orientation_pooled_median_deg, places=2),
+                    m.video_orientation_pooled_median_deg,
+                    True,
+                    video_tip if video_pooled_missing else VIDEO_ORIENTATION_POOLED_TOOLTIP,
+                ),
+                (
+                    _fmt_float(m.video_orientation_equal_frame_median_deg, places=2),
+                    m.video_orientation_equal_frame_median_deg,
+                    True,
+                    (
+                        video_tip
+                        if video_equal_missing
+                        else VIDEO_ORIENTATION_EQUAL_FRAME_TOOLTIP
+                    ),
+                ),
             ]
             for c, (text, sort_value, numeric, tooltip) in enumerate(values):
                 _set_table_cell(
@@ -671,6 +735,12 @@ class AnalysisViewWidget(QWidget):
                         "of_general_movement": m.of_general_movement,
                         "toward_nucleus_velocity": m.toward_nucleus_velocity,
                         "orientation_median_deg": m.orientation_median_deg,
+                        "video_orientation_pooled_median_deg": (
+                            m.video_orientation_pooled_median_deg
+                        ),
+                        "video_orientation_equal_frame_median_deg": (
+                            m.video_orientation_equal_frame_median_deg
+                        ),
                     },
                 )
         table.resizeRowsToContents()
@@ -700,6 +770,11 @@ class AnalysisViewWidget(QWidget):
             MetricId.OPTICAL_FLOW: meta.get("of_general_movement"),
             MetricId.TOWARD_NUCLEUS: meta.get("toward_nucleus_velocity"),
             MetricId.ORIENTATION: meta.get("orientation_median_deg"),
+            MetricId.VIDEO_ORIENTATION: (
+                meta.get("video_orientation_equal_frame_median_deg")
+                if col == 11
+                else meta.get("video_orientation_pooled_median_deg")
+            ),
         }.get(metric_id)
         if metric_value is None:
             return
@@ -772,6 +847,20 @@ class AnalysisViewWidget(QWidget):
                     NUCLEUS_REQUIRED_TIP
                     if row.avg_orientation_median_deg is None
                     else ORIENTATION_COLUMN_TOOLTIP,
+                ),
+                (
+                    _fmt_float(row.avg_video_orientation_pooled_median_deg, places=2),
+                    row.avg_video_orientation_pooled_median_deg,
+                    True,
+                    VIDEO_ORIENTATION_POOLED_TOOLTIP,
+                ),
+                (
+                    _fmt_float(
+                        row.avg_video_orientation_equal_frame_median_deg, places=2
+                    ),
+                    row.avg_video_orientation_equal_frame_median_deg,
+                    True,
+                    VIDEO_ORIENTATION_EQUAL_FRAME_TOOLTIP,
                 ),
             ]
             for c, (text, sort_value, numeric, tooltip) in enumerate(values):

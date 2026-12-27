@@ -11,20 +11,28 @@ from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
-from actintrack_app.structural_orientation import StructuralOrientationResult
+from actintrack_app.structural_orientation import (
+    ALGORITHM_NAME,
+    ALGORITHM_VERSION,
+    StructuralOrientationResult,
+    StructuralOrientationSettings,
+)
 from actintrack_app.video_structural_orientation import (
     VideoStructuralFrameOutcome,
     VideoStructuralOrientationResult,
 )
 from actintrack_app.video_structural_orientation_freshness import (
     FRESHNESS_CURRENT,
+    FRESHNESS_STALE,
     PRESENCE_CORRUPT,
     PRESENCE_MISSING,
     PRESENCE_PRESENT,
     VideoStructuralSnapshotFreshness,
 )
 from actintrack_app.video_structural_orientation_persistence import (
+    VideoStructuralOrientationRunInputs,
     VideoStructuralOrientationSnapshot,
+    VideoStructuralOrientationSourceIdentity,
 )
 
 SOURCE_FRAME_INDEX_BASIS = "0-based original decode index"
@@ -503,3 +511,118 @@ def outcomes_by_frame_from_snapshot(
     if snapshot is None:
         return {}
     return index_outcomes_by_original_frame(snapshot.result)
+
+
+def verified_acquisition_interval_s(annotation: dict | None) -> float | None:
+    """Return acquisition interval only when the researcher entered it."""
+    from actintrack_app.scientific_calibration import (
+        CALIBRATION_SOURCE_RESEARCHER_ENTERED,
+        calibration_from_annotation,
+    )
+
+    calibration = calibration_from_annotation(annotation)
+    if calibration.acquisition_interval_source != CALIBRATION_SOURCE_RESEARCHER_ENTERED:
+        return None
+    interval = float(calibration.acquisition_interval_s)
+    if not np.isfinite(interval) or interval <= 0:
+        return None
+    return interval
+
+
+def current_video_structural_run_inputs_for_sample(
+    root,
+    sample_id: str,
+    sample_row: dict | None,
+) -> VideoStructuralOrientationRunInputs | None:
+    """Rebuild current scientific inputs for freshness comparison. No compute."""
+    from pathlib import Path
+
+    from actintrack_app.annotation_schema import (
+        annotation_from_legacy,
+        cell_region_from_sample_annotation,
+        scientific_annotations_from_annotation,
+    )
+    from actintrack_app.metadata import get_sample_annotation
+    from actintrack_app.scientific_annotations import valid_mask_crop_local
+
+    project_root = Path(root)
+    annotation = get_sample_annotation(project_root, sample_id) or {}
+    orientation, roi = annotation_from_legacy(annotation)
+    if roi is None:
+        return None
+    stored = ""
+    if sample_row:
+        stored = str(sample_row.get("stored_path") or "").strip()
+    if not stored:
+        return None
+    path = (project_root / stored).resolve()
+    nucleus, cutoff = scientific_annotations_from_annotation(annotation)
+    cell = cell_region_from_sample_annotation(annotation)
+    nucleus_xy = nucleus.to_crop_local(roi) if nucleus is not None else None
+    try:
+        mask = valid_mask_crop_local(roi, cell_region=cell, cutoff=cutoff)
+    except Exception:
+        mask = None
+    return VideoStructuralOrientationRunInputs(
+        source_identity=VideoStructuralOrientationSourceIdentity(
+            path=str(path),
+            filename=path.name,
+        ),
+        orientation=orientation,
+        effective_oriented_crop=roi,
+        nucleus_xy_px=nucleus_xy,
+        cell_region=cell,
+        cutoff_boundary=cutoff,
+        valid_mask=mask,
+        settings=StructuralOrientationSettings(),
+        algorithm=ALGORITHM_NAME,
+        algorithm_version=ALGORITHM_VERSION,
+    )
+
+
+def load_video_structural_summary_for_sample(
+    root,
+    sample_id: str,
+    sample_row: dict | None = None,
+    *,
+    require_current: bool = True,
+) -> VideoStructuralOrientationSummary:
+    """Load one sample summary from the saved snapshot and current freshness."""
+    from pathlib import Path
+
+    from actintrack_app.video_structural_orientation_freshness import (
+        evaluate_video_structural_snapshot_freshness,
+    )
+
+    project_root = Path(root)
+    inputs = current_video_structural_run_inputs_for_sample(
+        project_root, sample_id, sample_row
+    )
+    if inputs is None:
+        from actintrack_app.video_structural_orientation_persistence import (
+            load_video_structural_orientation_snapshot,
+        )
+
+        try:
+            snapshot = load_video_structural_orientation_snapshot(
+                project_root, sample_id
+            )
+        except Exception:
+            return summarize_video_structural_snapshot(
+                None,
+                sample_id=sample_id,
+                presence=PRESENCE_CORRUPT,
+            )
+        return summarize_video_structural_snapshot(
+            snapshot,
+            sample_id=sample_id,
+            presence=PRESENCE_PRESENT if snapshot is not None else PRESENCE_MISSING,
+            freshness=FRESHNESS_STALE if snapshot is not None else None,
+            require_current=require_current,
+        )
+    freshness = evaluate_video_structural_snapshot_freshness(
+        project_root, sample_id, inputs
+    )
+    return summarize_video_structural_freshness(
+        freshness, sample_id=sample_id, require_current=require_current
+    )

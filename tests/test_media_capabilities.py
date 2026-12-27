@@ -62,6 +62,7 @@ class MediaCapabilitiesTests(unittest.TestCase):
         )
         self.assertTrue(caps.supports(MetricId.GENERAL_MOVEMENT))
         self.assertFalse(caps.supports(MetricId.ORIENTATION))
+        self.assertTrue(caps.supports(MetricId.VIDEO_ORIENTATION))
 
     def test_image_capability_matrix(self) -> None:
         caps = capabilities_for(SampleMediaType.IMAGE)
@@ -73,6 +74,7 @@ class MediaCapabilitiesTests(unittest.TestCase):
         self.assertTrue(caps.requires_nucleus_for_run)
         self.assertEqual(caps.metric_analysis_modes, ("orientation",))
         self.assertTrue(caps.supports(MetricId.ORIENTATION))
+        self.assertFalse(caps.supports(MetricId.VIDEO_ORIENTATION))
         self.assertFalse(caps.supports(MetricId.OPTICAL_FLOW))
 
     def test_capability_singletons(self) -> None:

@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -124,10 +125,44 @@ class MeasurementInspectorWindow(QMainWindow):
         apply_body_label_style(summary)
         layout.addWidget(summary)
 
-        if series.metric_id is MetricId.ORIENTATION:
+        if series.metric_id in {MetricId.ORIENTATION, MetricId.VIDEO_ORIENTATION}:
             legend = QLabel(ORIENTATION_LEGEND_TEXT)
             apply_hint_italic_style(legend)
             layout.addWidget(legend)
+
+        self._filter_start = None
+        self._filter_end = None
+        if series.metric_id is MetricId.VIDEO_ORIENTATION:
+            filter_row = QHBoxLayout()
+            basis = series.source_frame_index_basis or "0-based original decode index"
+            filter_row.addWidget(QLabel(f"Source frame range ({basis})"))
+            self._filter_start = QSpinBox(self)
+            self._filter_end = QSpinBox(self)
+            for spin in (self._filter_start, self._filter_end):
+                spin.setMinimum(0)
+                spin.setMaximum(1_000_000)
+            indexes = [
+                int(row["frame_index"])
+                for row in series.rows
+                if row.get("frame_index") is not None
+            ]
+            if series.frame_summary_series is not None:
+                indexes.extend(
+                    int(row["frame_index"])
+                    for row in series.frame_summary_series.rows
+                    if row.get("frame_index") is not None
+                )
+            if indexes:
+                self._filter_start.setValue(min(indexes))
+                self._filter_end.setValue(max(indexes))
+            apply_btn = QPushButton("Apply frame range", self)
+            apply_btn.clicked.connect(self._apply_frame_range)
+            filter_row.addWidget(self._filter_start)
+            filter_row.addWidget(QLabel("to"))
+            filter_row.addWidget(self._filter_end)
+            filter_row.addWidget(apply_btn)
+            filter_row.addStretch(1)
+            layout.addLayout(filter_row)
 
         for note in series.notes:
             if series.metric_id is MetricId.ORIENTATION and note.strip() == ORIENTATION_LEGEND_TEXT:
@@ -144,6 +179,11 @@ class MeasurementInspectorWindow(QMainWindow):
         self._btn_export.clicked.connect(self._on_export_csv)
         actions.addWidget(self._btn_copy)
         actions.addWidget(self._btn_export)
+        self._btn_export_frames = None
+        if series.frame_summary_series is not None:
+            self._btn_export_frames = QPushButton("Export frame summaries CSV", self)
+            self._btn_export_frames.clicked.connect(self._on_export_frame_summaries)
+            actions.addWidget(self._btn_export_frames)
         actions.addStretch(1)
         layout.addLayout(actions)
 
@@ -157,17 +197,10 @@ class MeasurementInspectorWindow(QMainWindow):
             header_item = table.horizontalHeaderItem(c)
             if header_item is not None and column.header_tooltip:
                 header_item.setToolTip(column.header_tooltip)
-        table.setRowCount(len(series.rows))
         table.setAlternatingRowColors(True)
-        table.setSortingEnabled(False)
-        keys = [c.key for c in series.columns]
-        for r, row in enumerate(series.rows):
-            for c, column in enumerate(series.columns):
-                table.setItem(r, c, make_measurement_item(row.get(column.key, ""), column))
-        table.setSortingEnabled(True)
-        table.resizeColumnsToContents()
         layout.addWidget(table, stretch=1)
         self._table = table
+        self._fill_table(series)
 
     @property
     def table(self) -> QTableWidget:
@@ -185,9 +218,83 @@ class MeasurementInspectorWindow(QMainWindow):
     def metric_id(self) -> MetricId:
         return self._series.metric_id
 
+    def _fill_table(self, series: MetricMeasurementSeries) -> None:
+        table = self._table
+        table.setSortingEnabled(False)
+        table.setColumnCount(len(series.columns))
+        table.setHorizontalHeaderLabels([c.label for c in series.columns])
+        table.setRowCount(len(series.rows))
+        for r, row in enumerate(series.rows):
+            for c, column in enumerate(series.columns):
+                table.setItem(r, c, make_measurement_item(row.get(column.key, ""), column))
+        table.setSortingEnabled(True)
+        table.resizeColumnsToContents()
+
+    def _filtered_video_series(self) -> MetricMeasurementSeries:
+        if (
+            self._series.metric_id is not MetricId.VIDEO_ORIENTATION
+            or self._filter_start is None
+            or self._filter_end is None
+        ):
+            return self._series
+        start = int(self._filter_start.value())
+        end = int(self._filter_end.value())
+        if end < start:
+            start, end = end, start
+        rows = [
+            row
+            for row in self._series.rows
+            if start <= int(row.get("frame_index", -1)) <= end
+        ]
+        frame_series = self._series.frame_summary_series
+        filtered_frames = None
+        if frame_series is not None:
+            frame_rows = [
+                row
+                for row in frame_series.rows
+                if start <= int(row.get("frame_index", -1)) <= end
+            ]
+            filtered_frames = MetricMeasurementSeries(
+                metric_id=frame_series.metric_id,
+                sample_id=frame_series.sample_id,
+                sample_label=frame_series.sample_label,
+                condition_group=frame_series.condition_group,
+                analysis_run_id=frame_series.analysis_run_id,
+                summary_value=frame_series.summary_value,
+                summary_unit=frame_series.summary_unit,
+                row_kind=frame_series.row_kind,
+                columns=frame_series.columns,
+                rows=frame_rows,
+                notes=frame_series.notes,
+                available=bool(frame_rows),
+                unavailable_reason=frame_series.unavailable_reason,
+                source_frame_index_basis=frame_series.source_frame_index_basis,
+            )
+        return MetricMeasurementSeries(
+            metric_id=self._series.metric_id,
+            sample_id=self._series.sample_id,
+            sample_label=self._series.sample_label,
+            condition_group=self._series.condition_group,
+            analysis_run_id=self._series.analysis_run_id,
+            summary_value=self._series.summary_value,
+            summary_unit=self._series.summary_unit,
+            row_kind=self._series.row_kind,
+            columns=self._series.columns,
+            rows=rows,
+            notes=self._series.notes,
+            available=bool(rows),
+            unavailable_reason=self._series.unavailable_reason,
+            frame_summary_series=filtered_frames,
+            source_frame_index_basis=self._series.source_frame_index_basis,
+        )
+
+    def _apply_frame_range(self) -> None:
+        filtered = self._filtered_video_series()
+        self._fill_table(filtered)
+
     def copy_all_measurements(self) -> str:
         """Copy persisted measurements as TSV, ignoring the current visual sort."""
-        text = measurements_to_tsv(self._series)
+        text = measurements_to_tsv(self._filtered_video_series())
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(text)
@@ -217,9 +324,32 @@ class MeasurementInspectorWindow(QMainWindow):
         if not destination:
             return None
         try:
-            write_measurements_csv(self._series, destination)
+            write_measurements_csv(self._filtered_video_series(), destination)
         except OSError:
             self.statusBar().showMessage("Could not export CSV.", 4000)
             return None
         self.statusBar().showMessage("Exported measurements.", 3000)
+        return destination
+
+    def _on_export_frame_summaries(self) -> None:
+        self.export_frame_summaries_csv()
+
+    def export_frame_summaries_csv(
+        self,
+        path: str | None = None,
+        ask_path: Callable[[], str] | None = None,
+    ) -> str | None:
+        series = self._filtered_video_series().frame_summary_series
+        if series is None:
+            return None
+        chosen = path if path is not None else (ask_path or self._ask_csv_path)()
+        destination = ensure_csv_extension(str(chosen or ""))
+        if not destination:
+            return None
+        try:
+            write_measurements_csv(series, destination)
+        except OSError:
+            self.statusBar().showMessage("Could not export CSV.", 4000)
+            return None
+        self.statusBar().showMessage("Exported frame summaries.", 3000)
         return destination

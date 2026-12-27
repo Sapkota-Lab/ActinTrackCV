@@ -31,6 +31,8 @@ MEASUREMENT_HEADER_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Optical Flow", ("px/frame", "µm/s")),
     ("Toward Nucleus", ("px/frame", "µm/s")),
     ("F-actin Orientation", ("°",)),
+    ("Video F-actin Orientation pooled", ("°",)),
+    ("Video F-actin Orientation equal-frame", ("°",)),
 )
 
 

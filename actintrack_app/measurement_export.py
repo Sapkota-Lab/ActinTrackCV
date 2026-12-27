@@ -21,6 +21,7 @@ METRIC_DISPLAY_TITLES = {
     MetricId.OPTICAL_FLOW: "Optical Flow",
     MetricId.TOWARD_NUCLEUS: "Toward Nucleus",
     MetricId.ORIENTATION: "F-actin Orientation",
+    MetricId.VIDEO_ORIENTATION: "Video F-actin Orientation",
 }
 
 # Repeated on every CSV row so the file stays a single rectangular table.

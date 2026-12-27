@@ -47,6 +47,8 @@ class MetricMeasurementSeries:
     notes: tuple[str, ...] = ()
     available: bool = True
     unavailable_reason: str = ""
+    frame_summary_series: Optional["MetricMeasurementSeries"] = None
+    source_frame_index_basis: str = ""
 
     @property
     def measurement_count(self) -> int:
@@ -406,11 +408,181 @@ def load_orientation_series(
     )
 
 
+def load_video_orientation_series(
+    root: Path,
+    sample_id: str,
+    *,
+    sample_label: str = "",
+    condition_group: str = "",
+    sample_row: dict[str, Any] | None = None,
+    start_frame_index: int | None = None,
+    end_frame_index: int | None = None,
+) -> MetricMeasurementSeries:
+    from actintrack_app.metadata import get_sample_annotation
+    from actintrack_app.video_structural_orientation_display import (
+        SOURCE_FRAME_INDEX_BASIS,
+        filter_by_source_frame_range,
+        load_video_structural_summary_for_sample,
+        verified_acquisition_interval_s,
+    )
+
+    summary = load_video_structural_summary_for_sample(
+        root, sample_id, sample_row, require_current=True
+    )
+    annotation = get_sample_annotation(root, sample_id)
+    interval = verified_acquisition_interval_s(annotation)
+    local_values = filter_by_source_frame_range(
+        summary.local_values,
+        start_frame_index=start_frame_index,
+        end_frame_index=end_frame_index,
+    )
+    frame_summaries = filter_by_source_frame_range(
+        summary.frame_summaries,
+        start_frame_index=start_frame_index,
+        end_frame_index=end_frame_index,
+    )
+    local_columns = [
+        MeasurementColumn("sample_id", "Sample ID", sort_kind="text"),
+        MeasurementColumn("run_id", "Run ID", sort_kind="text"),
+        MeasurementColumn(
+            "frame_index",
+            f"Source frame index ({SOURCE_FRAME_INDEX_BASIS})",
+            sort_kind="int",
+        ),
+        MeasurementColumn("measurement_index", "Measurement #", sort_kind="int"),
+        MeasurementColumn("angle_deg", "Angle (°)", sort_kind="float"),
+        MeasurementColumn("x_px", "x (px)", sort_kind="float"),
+        MeasurementColumn("y_px", "y (px)", sort_kind="float"),
+        MeasurementColumn("local_orientation_deg", "Local orientation (°)", sort_kind="float"),
+        MeasurementColumn(
+            "coherence",
+            "Coherence",
+            sort_kind="float",
+            header_tooltip=COHERENCE_HEADER_TOOLTIP,
+        ),
+    ]
+    frame_columns = [
+        MeasurementColumn("sample_id", "Sample ID", sort_kind="text"),
+        MeasurementColumn("run_id", "Run ID", sort_kind="text"),
+        MeasurementColumn(
+            "frame_index",
+            f"Source frame index ({SOURCE_FRAME_INDEX_BASIS})",
+            sort_kind="int",
+        ),
+        MeasurementColumn("scientifically_valid", "Scientifically valid", sort_kind="text"),
+        MeasurementColumn("decoded", "Decoded", sort_kind="text"),
+        MeasurementColumn("measurement_count", "Local angles", sort_kind="int"),
+        MeasurementColumn("median_angle_deg", "Frame median (°)", sort_kind="float"),
+        MeasurementColumn("missing_reason", "Missing reason", sort_kind="text"),
+    ]
+    if interval is not None:
+        time_column = MeasurementColumn("time_s", "Time (s)", sort_kind="float")
+        local_columns.insert(3, time_column)
+        frame_columns.insert(3, time_column)
+
+    def _time(frame_index: int) -> float | None:
+        if interval is None:
+            return None
+        return float(frame_index) * float(interval)
+
+    local_rows: list[dict[str, Any]] = []
+    for item in local_values:
+        row = {
+            "sample_id": item.sample_id,
+            "run_id": item.run_id,
+            "frame_index": item.frame_index,
+            "measurement_index": item.measurement_index,
+            "angle_deg": item.angle_relative_nucleus_deg,
+            "x_px": item.x_px,
+            "y_px": item.y_px,
+            "local_orientation_deg": item.local_orientation_deg,
+            "coherence": item.coherence,
+        }
+        if interval is not None:
+            row["time_s"] = _time(item.frame_index)
+        local_rows.append(row)
+
+    frame_rows: list[dict[str, Any]] = []
+    for item in frame_summaries:
+        row = {
+            "sample_id": summary.sample_id,
+            "run_id": summary.run_id,
+            "frame_index": item.frame_index,
+            "scientifically_valid": item.scientifically_valid,
+            "decoded": item.decoded,
+            "measurement_count": item.measurement_count,
+            "median_angle_deg": item.median_angle_relative_nucleus_deg,
+            "missing_reason": item.missing_reason,
+        }
+        if interval is not None:
+            row["time_s"] = _time(item.frame_index)
+        frame_rows.append(row)
+
+    coverage = summary.coverage.text if summary.coverage is not None else "—"
+    notes = [
+        "0° = radial to the nucleus; 90° = tangential.",
+        "Pooled median uses every local angle from scientifically valid frames.",
+        "Equal-frame median is the median of per-frame medians. Frames are not specimens.",
+        f"Source frame index basis: {SOURCE_FRAME_INDEX_BASIS}.",
+        f"Coverage: {coverage}.",
+    ]
+    if summary.missing_reason:
+        notes.append(summary.missing_reason)
+    if interval is None:
+        notes.append(
+            "Time is omitted because the acquisition interval is not researcher-verified."
+        )
+    else:
+        notes.append(
+            f"Time uses verified acquisition interval {interval:g} s/frame."
+        )
+
+    frame_series = MetricMeasurementSeries(
+        metric_id=MetricId.VIDEO_ORIENTATION,
+        sample_id=sample_id,
+        sample_label=sample_label,
+        condition_group=condition_group,
+        analysis_run_id=summary.run_id,
+        summary_value=summary.equal_frame_median_deg,
+        summary_unit="°",
+        row_kind="video_orientation_frame",
+        columns=frame_columns,
+        rows=frame_rows,
+        notes=tuple(notes),
+        available=bool(frame_rows) and summary.has_valid_result,
+        unavailable_reason="" if frame_rows else (summary.missing_reason or "No frame summaries"),
+        source_frame_index_basis=SOURCE_FRAME_INDEX_BASIS,
+    )
+    available = bool(local_rows) and summary.has_valid_result
+    return MetricMeasurementSeries(
+        metric_id=MetricId.VIDEO_ORIENTATION,
+        sample_id=sample_id,
+        sample_label=sample_label,
+        condition_group=condition_group,
+        analysis_run_id=summary.run_id,
+        summary_value=summary.pooled_median_deg,
+        summary_unit="°",
+        row_kind="video_orientation_local",
+        columns=local_columns,
+        rows=local_rows,
+        notes=tuple(notes),
+        available=available,
+        unavailable_reason=(
+            ""
+            if available
+            else (summary.missing_reason or "No persisted video structural orientation result")
+        ),
+        frame_summary_series=frame_series,
+        source_frame_index_basis=SOURCE_FRAME_INDEX_BASIS,
+    )
+
+
 _LOADERS = {
     MetricId.GENERAL_MOVEMENT: load_general_movement_series,
     MetricId.TOWARD_NUCLEUS: load_toward_nucleus_series,
     MetricId.OPTICAL_FLOW: load_optical_flow_series,
     MetricId.ORIENTATION: load_orientation_series,
+    MetricId.VIDEO_ORIENTATION: load_video_orientation_series,
 }
 
 
@@ -421,7 +593,20 @@ def load_metric_measurement_series(
     *,
     sample_label: str = "",
     condition_group: str = "",
+    sample_row: dict[str, Any] | None = None,
+    start_frame_index: int | None = None,
+    end_frame_index: int | None = None,
 ) -> MetricMeasurementSeries:
+    if metric_id is MetricId.VIDEO_ORIENTATION:
+        return load_video_orientation_series(
+            root,
+            sample_id,
+            sample_label=sample_label,
+            condition_group=condition_group,
+            sample_row=sample_row,
+            start_frame_index=start_frame_index,
+            end_frame_index=end_frame_index,
+        )
     loader = _LOADERS[metric_id]
     return loader(
         root,

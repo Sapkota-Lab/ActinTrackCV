@@ -1189,12 +1189,18 @@ class MainWindow(QMainWindow):
                 metric_id = _MetricId(str(metric_id))
             except ValueError:
                 return
+        sample_row = None
+        try:
+            sample_row = self._sample_row_for_id(str(sample_id))
+        except Exception:
+            sample_row = None
         series = load_metric_measurement_series(
             self._project_root,
             str(sample_id),
             metric_id,
             sample_label=str(sample_label or ""),
             condition_group=str(condition_group or ""),
+            sample_row=sample_row,
         )
         if not series.available:
             gui_dialogs.information(

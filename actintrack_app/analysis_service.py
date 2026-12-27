@@ -277,6 +277,12 @@ class SampleMetrics:
     orientation_mean_coherence: Optional[float] = None
     orientation_has_valid_result: bool = False
     orientation_failure_reason: str = ""
+    video_orientation_pooled_median_deg: Optional[float] = None
+    video_orientation_equal_frame_median_deg: Optional[float] = None
+    video_orientation_has_valid_result: bool = False
+    video_orientation_failure_reason: str = ""
+    video_orientation_coverage_text: str = ""
+    video_orientation_run_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -310,6 +316,9 @@ class BreedSummaryRow:
     avg_toward_nucleus_velocity: Optional[float] = None
     avg_orientation_median_deg: Optional[float] = None
     samples_with_orientation_results: int = 0
+    avg_video_orientation_pooled_median_deg: Optional[float] = None
+    avg_video_orientation_equal_frame_median_deg: Optional[float] = None
+    samples_with_video_orientation_results: int = 0
     samples_with_toward_nucleus_results: int = 0
     avg_general_movement_px_per_frame: Optional[float] = None
     avg_of_general_movement_px_per_frame: Optional[float] = None
@@ -329,6 +338,8 @@ class BreedComparisonRow:
     avg_motion_index: Optional[float] = None
     avg_toward_nucleus_velocity: Optional[float] = None
     avg_orientation_median_deg: Optional[float] = None
+    avg_video_orientation_pooled_median_deg: Optional[float] = None
+    avg_video_orientation_equal_frame_median_deg: Optional[float] = None
     avg_of_general_movement: Optional[float] = None
     valid_sample_count: int = 0
     avg_general_movement_px_per_frame: Optional[float] = None
@@ -505,6 +516,35 @@ def load_optical_flow_metrics_for_sample(root: Path, sample_id: str) -> SampleMe
     return SampleMetrics(of_has_valid_result=False)
 
 
+def load_video_structural_orientation_metrics_for_sample(
+    root: Path,
+    sample_id: str,
+    sample_row: dict[str, Any] | None = None,
+) -> SampleMetrics:
+    from actintrack_app.video_structural_orientation_display import (
+        load_video_structural_summary_for_sample,
+    )
+
+    summary = load_video_structural_summary_for_sample(
+        root, sample_id, sample_row, require_current=True
+    )
+    coverage = summary.coverage.text if summary.coverage is not None else ""
+    if not summary.has_valid_result:
+        return SampleMetrics(
+            video_orientation_has_valid_result=False,
+            video_orientation_failure_reason=summary.missing_reason,
+            video_orientation_coverage_text=coverage,
+            video_orientation_run_id=summary.run_id,
+        )
+    return SampleMetrics(
+        video_orientation_pooled_median_deg=summary.pooled_median_deg,
+        video_orientation_equal_frame_median_deg=summary.equal_frame_median_deg,
+        video_orientation_has_valid_result=True,
+        video_orientation_coverage_text=coverage,
+        video_orientation_run_id=summary.run_id,
+    )
+
+
 def load_structural_orientation_metrics_for_sample(
     root: Path,
     sample_id: str,
@@ -581,6 +621,22 @@ def _merge_sample_metrics(
         orientation_failure_reason=(
             structural_orientation.orientation_failure_reason
         ),
+        video_orientation_pooled_median_deg=(
+            structural_orientation.video_orientation_pooled_median_deg
+        ),
+        video_orientation_equal_frame_median_deg=(
+            structural_orientation.video_orientation_equal_frame_median_deg
+        ),
+        video_orientation_has_valid_result=(
+            structural_orientation.video_orientation_has_valid_result
+        ),
+        video_orientation_failure_reason=(
+            structural_orientation.video_orientation_failure_reason
+        ),
+        video_orientation_coverage_text=(
+            structural_orientation.video_orientation_coverage_text
+        ),
+        video_orientation_run_id=structural_orientation.video_orientation_run_id,
     )
 
 
@@ -596,6 +652,10 @@ def _status_label(
         if processing_status == STATUS_MOTION_INDEX_GENERATED:
             return "Motion index generated"
         return "Draft tracking result"
+    if metrics.video_orientation_has_valid_result:
+        return "Video structural orientation"
+    if metrics.orientation_has_valid_result:
+        return "F-actin Orientation"
     if metrics.failure_reason:
         return "Tracking failed"
     return "No result yet"
@@ -664,8 +724,34 @@ def compute_sample_analysis(
             if primary_id
             else SampleMetrics(of_has_valid_result=False)
         )
-        # VIDEO samples do not contribute orientation (structurally N/A).
+        # VIDEO samples do not contribute IMAGE F-actin Orientation.
         orientation_metrics = SampleMetrics(orientation_has_valid_result=False)
+        video_metrics = (
+            load_video_structural_orientation_metrics_for_sample(
+                root, primary_id, primary
+            )
+            if primary_id
+            else SampleMetrics(video_orientation_has_valid_result=False)
+        )
+        orientation_metrics = SampleMetrics(
+            orientation_has_valid_result=False,
+            video_orientation_pooled_median_deg=(
+                video_metrics.video_orientation_pooled_median_deg
+            ),
+            video_orientation_equal_frame_median_deg=(
+                video_metrics.video_orientation_equal_frame_median_deg
+            ),
+            video_orientation_has_valid_result=(
+                video_metrics.video_orientation_has_valid_result
+            ),
+            video_orientation_failure_reason=(
+                video_metrics.video_orientation_failure_reason
+            ),
+            video_orientation_coverage_text=(
+                video_metrics.video_orientation_coverage_text
+            ),
+            video_orientation_run_id=video_metrics.video_orientation_run_id,
+        )
     metrics = _merge_sample_metrics(
         template_metrics,
         of_metrics,
@@ -762,6 +848,19 @@ def compute_breed_analysis(
         for r in orientation_valid
         if r.metrics.orientation_median_deg is not None
     ]
+    video_orientation_valid = [
+        r for r in sample_rows if r.metrics.video_orientation_has_valid_result
+    ]
+    video_pooled = [
+        r.metrics.video_orientation_pooled_median_deg
+        for r in video_orientation_valid
+        if r.metrics.video_orientation_pooled_median_deg is not None
+    ]
+    video_equal_frame = [
+        r.metrics.video_orientation_equal_frame_median_deg
+        for r in video_orientation_valid
+        if r.metrics.video_orientation_equal_frame_median_deg is not None
+    ]
     group_id = str(condition_group_id or "").strip()
     if not group_id and sample_rows:
         group_id = str(sample_rows[0].condition_group_id or "").strip()
@@ -784,6 +883,9 @@ def compute_breed_analysis(
         avg_toward_nucleus_velocity=_mean(toward_nucleus),
         avg_orientation_median_deg=_mean(orientation_medians),
         samples_with_orientation_results=len(orientation_valid),
+        avg_video_orientation_pooled_median_deg=_mean(video_pooled),
+        avg_video_orientation_equal_frame_median_deg=_mean(video_equal_frame),
+        samples_with_video_orientation_results=len(video_orientation_valid),
         samples_with_toward_nucleus_results=len(toward_nucleus),
         avg_general_movement_px_per_frame=_mean(general_px),
         avg_of_general_movement_px_per_frame=_mean(of_px),
@@ -822,6 +924,12 @@ def build_breed_comparisons(summaries: list[BreedSummaryRow]) -> list[BreedCompa
                 ),
                 avg_orientation_median_deg=(
                     summary.avg_orientation_median_deg
+                ),
+                avg_video_orientation_pooled_median_deg=(
+                    summary.avg_video_orientation_pooled_median_deg
+                ),
+                avg_video_orientation_equal_frame_median_deg=(
+                    summary.avg_video_orientation_equal_frame_median_deg
                 ),
                 avg_of_general_movement=summary.avg_of_general_movement,
                 valid_sample_count=summary.samples_with_results,

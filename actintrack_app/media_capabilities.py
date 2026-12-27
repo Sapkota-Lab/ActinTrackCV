@@ -28,6 +28,7 @@ class MetricId(str, Enum):
     OPTICAL_FLOW = "optical_flow"
     TOWARD_NUCLEUS = "toward_nucleus"
     ORIENTATION = "orientation"
+    VIDEO_ORIENTATION = "video_orientation"
 
 
 # Product import formats for MEDIA1 (case-insensitive via Path.suffix.lower()).
@@ -50,6 +51,7 @@ class SampleCapabilities:
     supports_optical_flow: bool
     supports_toward_nucleus: bool
     supports_orientation: bool
+    supports_video_structural_orientation: bool
     requires_video_timing: bool
     requires_nucleus_for_run: bool
     toward_nucleus_requires_nucleus: bool
@@ -61,6 +63,7 @@ class SampleCapabilities:
             MetricId.OPTICAL_FLOW: self.supports_optical_flow,
             MetricId.TOWARD_NUCLEUS: self.supports_toward_nucleus,
             MetricId.ORIENTATION: self.supports_orientation,
+            MetricId.VIDEO_ORIENTATION: self.supports_video_structural_orientation,
         }[metric]
 
     @property
@@ -85,6 +88,7 @@ VIDEO_CAPABILITIES = SampleCapabilities(
     supports_optical_flow=True,
     supports_toward_nucleus=True,
     supports_orientation=False,
+    supports_video_structural_orientation=True,
     requires_video_timing=True,
     requires_nucleus_for_run=False,
     toward_nucleus_requires_nucleus=True,
@@ -97,6 +101,7 @@ IMAGE_CAPABILITIES = SampleCapabilities(
     supports_optical_flow=False,
     supports_toward_nucleus=False,
     supports_orientation=True,
+    supports_video_structural_orientation=False,
     requires_video_timing=False,
     requires_nucleus_for_run=True,
     toward_nucleus_requires_nucleus=False,
