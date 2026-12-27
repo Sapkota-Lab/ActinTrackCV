@@ -30,6 +30,7 @@ DRAFT_TRACKING_DIR = "draft_tracking"
 DRAFT_OPTICAL_FLOW_DIR = "draft_optical_flow"
 DRAFT_STRUCTURAL_ORIENTATION_DIR = "draft_structural_orientation"
 DRAFT_VIDEO_STRUCTURAL_ORIENTATION_DIR = "draft_video_structural_orientation"
+MANUAL_TRACKS_DIR = "manual_tracks"
 
 
 def _utc_now_iso() -> str:
@@ -351,6 +352,20 @@ def resolve_draft_video_structural_orientation_path(
     data_id: str,
 ) -> Path | None:
     path = draft_video_structural_orientation_path(root, data_id)
+    return path if path.is_file() else None
+
+
+def manual_tracks_path(root: Path, data_id: str) -> Path:
+    return (
+        Path(root).resolve()
+        / METADATA_DIR
+        / MANUAL_TRACKS_DIR
+        / f"{data_id}.json"
+    )
+
+
+def resolve_manual_tracks_path(root: Path, data_id: str) -> Path | None:
+    path = manual_tracks_path(root, data_id)
     return path if path.is_file() else None
 
 
