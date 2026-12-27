@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -287,7 +288,7 @@ def archive_manual_tracks(root: Path, sample_id: str) -> Path | None:
     archive_dir = manual_tracks_archive_dir(root)
     archive_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    dest = archive_dir / f"{sid}.{stamp}.json"
+    dest = archive_dir / f"{sid}.{stamp}.{uuid.uuid4().hex}.json"
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{dest.name}.",
         suffix=".tmp",

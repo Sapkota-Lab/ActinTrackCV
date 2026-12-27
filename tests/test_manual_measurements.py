@@ -158,6 +158,27 @@ class ManualMeasurementAggregationTests(unittest.TestCase):
         self.assertEqual(video.accepted_local_count, 6)
         self.assertEqual(video.pooled_median_deg, 10.0)
 
+    def test_duplicate_track_frame_records_are_rejected(self) -> None:
+        frames = (
+            _filament_frame("A", 0, (10,)),
+            _filament_frame("A", 0, (80,)),
+        )
+        with self.assertRaises(ValueError):
+            summarize_manual_measurements(
+                frames,
+                track_ids=("A",),
+                frame_indices=(0,),
+            )
+
+    def test_repeated_frame_indices_are_rejected(self) -> None:
+        frames = (_filament_frame("A", 0, (10,)),)
+        with self.assertRaises(ValueError):
+            summarize_manual_measurements(
+                frames,
+                track_ids=("A",),
+                frame_indices=(0, 0),
+            )
+
 
 class ManualMeasurementIntegrationTests(unittest.TestCase):
     def test_confirmed_geometry_matches_vo3_and_keeps_locals(self) -> None:

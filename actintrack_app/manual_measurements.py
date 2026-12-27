@@ -220,11 +220,20 @@ def summarize_manual_measurements(
     """Aggregate already measured filament-frames. Empty inputs stay None."""
     selected_tracks = tuple(dict.fromkeys(str(track_id) for track_id in track_ids))
     selected_frames = tuple(int(frame) for frame in frame_indices)
-    by_key = {
-        (item.track_id, item.frame_index): item
-        for item in filament_frames
-        if item.track_id in selected_tracks and item.frame_index in selected_frames
-    }
+    if len(selected_frames) != len(set(selected_frames)):
+        raise ValueError("Repeated source frame indices are not allowed in summary input.")
+    selected_frame_set = set(selected_frames)
+    selected_track_set = set(selected_tracks)
+    by_key: dict[tuple[str, int], ManualFilamentFrameResult] = {}
+    for item in filament_frames:
+        if item.track_id not in selected_track_set or item.frame_index not in selected_frame_set:
+            continue
+        key = (item.track_id, item.frame_index)
+        if key in by_key:
+            raise ValueError(
+                f"Duplicate track-frame record for {item.track_id!r} frame {item.frame_index}."
+            )
+        by_key[key] = item
 
     frame_summaries: list[ManualFrameSummary] = []
     for frame_index in selected_frames:
