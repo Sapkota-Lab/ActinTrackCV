@@ -338,21 +338,36 @@ def _clear_layout(layout: QVBoxLayout) -> None:
             _clear_layout(child)  # type: ignore[arg-type]
 
 
-def _configure_sample_results_value_label(label: QLabel) -> None:
-    """Size measurement values to their text, including a wrapped line.
+class _SampleResultsPairedValueLabel(QLabel):
+    """Paired measurement value that keeps its wrapped height.
 
-    A maximum vertical policy keeps the unwrapped size hint even when the
-    column is too narrow, which can separate the px/frame and µm/s lines.
+    A narrowed column can make height-for-width taller than the unwrapped
+    size hint. The label must take that height so the px/frame and µm/s
+    lines stay stacked instead of leaving a gap.
     """
-    label.setWordWrap(True)
-    label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-    policy = QSizePolicy(
-        QSizePolicy.Policy.Preferred,
-        QSizePolicy.Policy.Minimum,
-    )
-    policy.setHeightForWidth(True)
-    label.setSizePolicy(policy)
-    apply_sample_results_value_style(label)
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        policy = QSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Minimum,
+        )
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        apply_sample_results_value_style(self)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_wrapped_height()
+
+    def _sync_wrapped_height(self) -> None:
+        if self.width() <= 0:
+            return
+        needed = max(self.fontMetrics().height(), self.heightForWidth(self.width()))
+        if self.minimumHeight() != needed:
+            self.setMinimumHeight(needed)
 
 
 def populate_sample_results_rows(
@@ -398,10 +413,10 @@ def populate_sample_results_rows(
         values_layout = QVBoxLayout(values)
         values_layout.setContentsMargins(0, 0, 0, 0)
         values_layout.setSpacing(SAMPLE_RESULTS_PAIR_SPACING)
-        primary = QLabel(row.primary)
         if row.secondary:
-            _configure_sample_results_value_label(primary)
+            primary = _SampleResultsPairedValueLabel(row.primary)
         else:
+            primary = QLabel(row.primary)
             primary.setWordWrap(True)
             primary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
             primary.setSizePolicy(
@@ -411,8 +426,7 @@ def populate_sample_results_rows(
             apply_sample_results_value_style(primary)
         values_layout.addWidget(primary)
         if row.secondary:
-            secondary = QLabel(row.secondary)
-            _configure_sample_results_value_label(secondary)
+            secondary = _SampleResultsPairedValueLabel(row.secondary)
             values_layout.addWidget(secondary)
         line.addWidget(label, stretch=1)
         line.addWidget(values, stretch=0)
