@@ -12,6 +12,7 @@ import math
 import sys
 import uuid
 import weakref
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -244,7 +245,7 @@ from actintrack_app.scientific_annotations import (
     scientific_valid_mask_for_tracking,
     valid_mask_crop_local,
 )
-from actintrack_app.sample_load_reads import sample_load_read_scope
+from actintrack_app.sample_load_reads import file_identity, sample_load_read_scope
 from actintrack_app.sample_preview_cache import (
     CachedSampleMedia,
     SampleMediaCache,
@@ -1022,23 +1023,24 @@ class MainWindow(QMainWindow):
             self.combo_metric_mode.blockSignals(False)
 
     def _on_cropped_metric_mode_changed(self, _index: int) -> None:
-        mode = self.combo_metric_mode.currentData()
-        if mode not in (
-            "template",
-            "optical_flow",
-            "orientation",
-            INSPECTION_MODE_MANUAL_ORIENTATION,
-        ):
-            return
-        self._cropped_metric_mode = str(mode)
-        if self._preview_mode == "cropped_tracking":
-            self._show_cropped_metric_settings_view()
-            self._update_optical_flow_qc_readout()
-            sid = str(self.__dict__.get("_current_sample_id") or "")
-            if sid:
-                self._rebind_metric_preview_for_mode(sid)
+        with self._metric_transition():
+            mode = self.combo_metric_mode.currentData()
+            if mode not in (
+                "template",
+                "optical_flow",
+                "orientation",
+                INSPECTION_MODE_MANUAL_ORIENTATION,
+            ):
                 return
-            self._show_cropped_preview_frame(self._preview_frame_index)
+            self._cropped_metric_mode = str(mode)
+            if self._preview_mode == "cropped_tracking":
+                self._show_cropped_metric_settings_view()
+                self._update_optical_flow_qc_readout()
+                sid = str(self.__dict__.get("_current_sample_id") or "")
+                if sid:
+                    self._rebind_metric_preview_for_mode(sid)
+                    return
+                self._show_cropped_preview_frame(self._preview_frame_index)
 
     def _show_roi_controls_view(self) -> None:
         if hasattr(self, "_adjacent_panel_stack"):
@@ -1710,14 +1712,34 @@ class MainWindow(QMainWindow):
         path = self._sample_file_path()
         if path is None or not path.exists():
             return None
-        try:
-            frame = load_cropped_frame_from_image(
-                path,
-                self._orientation,
-                check.roi_oriented,
-            )
-        except Exception:
-            return None
+        reuse_key = (
+            str(sample_id),
+            file_identity(path),
+            (
+                self._orientation.rotation_angle_degrees,
+                self._orientation.flipped_180,
+                self._orientation.mirror_y_axis,
+            ),
+            (
+                check.roi_oriented.x,
+                check.roi_oriented.y,
+                check.roi_oriented.width,
+                check.roi_oriented.height,
+            ),
+        )
+        frame = self._metric_preview_reuse_get("image_orientation", reuse_key)
+        if frame is None:
+            try:
+                frame = load_cropped_frame_from_image(
+                    path,
+                    self._orientation,
+                    check.roi_oriented,
+                )
+            except Exception:
+                return None
+            self._metric_preview_reuse_put("image_orientation", reuse_key, frame.copy())
+        else:
+            frame = frame.copy()
         analysis = cropped_preview_analysis_from_orientation_image(frame, draft)
         analysis.valid_mask = self._saved_scientific_valid_mask_for_sample(
             sample_id,
@@ -1785,15 +1807,41 @@ class MainWindow(QMainWindow):
         if path is None or not path.exists() or not is_supported_video_path(path):
             return None
         run_inputs = snapshot.run_inputs
-        try:
-            decoded = read_indexed_cropped_frames_from_video(
-                path,
-                run_inputs.orientation,
-                run_inputs.effective_oriented_crop,
+        crop = run_inputs.effective_oriented_crop
+        reuse_key = (
+            str(sample_id),
+            file_identity(path),
+            snapshot.run_id,
+            (
+                run_inputs.orientation.rotation_angle_degrees,
+                run_inputs.orientation.flipped_180,
+                run_inputs.orientation.mirror_y_axis,
+            ),
+            None
+            if crop is None
+            else (crop.x, crop.y, crop.width, crop.height),
+        )
+        reused = self._metric_preview_reuse_get("video_orientation", reuse_key)
+        if reused is None:
+            try:
+                decoded = read_indexed_cropped_frames_from_video(
+                    path,
+                    run_inputs.orientation,
+                    run_inputs.effective_oriented_crop,
+                )
+            except Exception:
+                return None
+            frames, source_indices = preview_frames_from_indexed_decode(decoded.frames)
+            if not frames:
+                return None
+            self._metric_preview_reuse_put(
+                "video_orientation",
+                reuse_key,
+                ([frame.copy() for frame in frames], tuple(source_indices)),
             )
-        except Exception:
-            return None
-        frames, source_indices = preview_frames_from_indexed_decode(decoded.frames)
+        else:
+            frames, source_indices = reused
+            frames = [frame.copy() for frame in frames]
         if not frames:
             return None
         analysis = cropped_preview_analysis_from_video_structural_snapshot(
@@ -1827,16 +1875,46 @@ class MainWindow(QMainWindow):
         path = self._sample_media_path(sample_id)
         if path is None or not path.exists():
             return None
+        pending = self._sample_nucleus_pending_review(sample_id)
         try:
-            return load_manual_metric_inspection_cache(
+            freshness = self._manual_measurement_freshness_for_sample(sample_id)
+        except Exception:
+            freshness = None
+        snapshot = None if freshness is None else freshness.snapshot
+        reuse_key = None
+        if freshness is not None and freshness.is_current and snapshot is not None:
+            run_inputs = snapshot.run_inputs
+            crop = run_inputs.crop
+            reuse_key = (
+                str(sample_id),
+                file_identity(path),
+                snapshot.run_id,
+                (
+                    run_inputs.orientation.rotation_angle_degrees,
+                    run_inputs.orientation.flipped_180,
+                    run_inputs.orientation.mirror_y_axis,
+                ),
+                None
+                if crop is None
+                else (crop.x, crop.y, crop.width, crop.height),
+                bool(pending),
+            )
+            reused = self._metric_preview_reuse_get("manual", reuse_key)
+            if reused is not None:
+                return reused
+        try:
+            cache = load_manual_metric_inspection_cache(
                 root,
                 sample_id,
                 media_path=path,
                 media_type=self._metric_analysis_media_type(sample_id),
-                nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+                nucleus_pending_review=pending,
             )
         except Exception:
             return None
+        if reuse_key is not None and cache is not None and cache.is_current:
+            self._metric_preview_reuse_put("manual", reuse_key, cache)
+        return cache
 
     def _manual_metric_is_current(self, sample_id: str) -> bool:
         try:
@@ -2178,6 +2256,7 @@ class MainWindow(QMainWindow):
             self._loaded_sample_notes = ""
         if prev_sid and prev_sid != self._current_sample_id:
             self._of_flow_caches.pop(prev_sid, None)
+            self._release_metric_preview_reuse()
 
     def _on_tracking_setting_changed(self, *_args: object) -> None:
         if self._current_sample_id:
@@ -3876,6 +3955,8 @@ class MainWindow(QMainWindow):
 
     def _sync_workflow_controls(self) -> None:
         """Progressively reveal next setup actions from canonical state."""
+        if self._defer_metric_transition_refresh("workflow"):
+            return
         snap = self._workflow_snapshot_for_current()
         if self.__dict__.get("lbl_workflow_next") is not None:
             hint = snap.next_action_hint()
@@ -4018,6 +4099,10 @@ class MainWindow(QMainWindow):
         open_trace_filaments_dialog(self)
 
     def _update_sample_results_panel(self) -> None:
+        if self._defer_metric_transition_refresh("results"):
+            return
+        if self.__dict__.get("_metric_transition_flushing"):
+            self.__dict__["_metric_transition_results_flushed"] = True
         if self.__dict__.get("_sample_load_refresh_deferred"):
             self.__dict__["_sample_load_refresh_pending"] = True
             return
@@ -4198,6 +4283,8 @@ class MainWindow(QMainWindow):
         )
 
     def _update_metric_freshness_label(self) -> None:
+        if self._defer_metric_transition_refresh("freshness"):
+            return
         if hasattr(self, "lbl_metric_status"):
             sid = self._current_sample_id
             _, last_line = self.render_metric_display_lines(sid)
@@ -5010,6 +5097,18 @@ class MainWindow(QMainWindow):
         quiet: bool = False,
         resume_playback: bool = False,
     ) -> bool:
+        with self._metric_transition():
+            return self._enter_metric_analysis_view_for_current_sample_body(
+                quiet=quiet,
+                resume_playback=resume_playback,
+            )
+
+    def _enter_metric_analysis_view_for_current_sample_body(
+        self,
+        *,
+        quiet: bool = False,
+        resume_playback: bool = False,
+    ) -> bool:
         if self._project_root is None or self._current_sample is None:
             if not quiet:
                 QMessageBox.warning(
@@ -5170,20 +5269,21 @@ class MainWindow(QMainWindow):
         self._refresh_roi_preview_panel()
 
     def _exit_cropped_preview_mode(self) -> None:
-        if not self._metric_analysis_view_active:
+        with self._metric_transition():
+            if not self._metric_analysis_view_active:
+                self._set_tracking_settings_editable(False)
+                self._show_roi_controls_view()
+                return
+            self._metric_analysis_view_active = False
             self._set_tracking_settings_editable(False)
-            self._show_roi_controls_view()
-            return
-        self._metric_analysis_view_active = False
-        self._set_tracking_settings_editable(False)
-        self.reset_preview_state(clear_image=False, reset_roi_controls=True)
-        self._set_preview_mode_banner(None)
-        self._update_metric_analysis_button_visibility()
-        if self._base_frame is not None:
-            self._sync_sample_frame_ui(self._frame_index, self._total_frames)
-            self._refresh_display(keep_roi=True)
-        self._sync_scientific_overlay()
-        self._sync_workflow_controls()
+            self.reset_preview_state(clear_image=False, reset_roi_controls=True)
+            self._set_preview_mode_banner(None)
+            self._update_metric_analysis_button_visibility()
+            if self._base_frame is not None:
+                self._sync_sample_frame_ui(self._frame_index, self._total_frames)
+                self._refresh_display(keep_roi=True)
+            self._sync_scientific_overlay()
+            self._sync_workflow_controls()
 
     def _on_preview_timer_tick(self) -> None:
         if self._preview_mode == "cropped_tracking" and self._cropped_preview is not None:
@@ -7020,7 +7120,90 @@ class MainWindow(QMainWindow):
             return
         self._load_sample_from_tree_item(current)
 
+    @contextmanager
+    def _metric_transition(self):
+        """Share reads and coalesce UI refreshes for one outermost transition."""
+        depth = int(self.__dict__.get("_metric_transition_depth") or 0)
+        self.__dict__["_metric_transition_depth"] = depth + 1
+        if depth == 0:
+            self.__dict__["_metric_transition_refresh"] = {
+                "freshness": False,
+                "results": False,
+                "workflow": False,
+            }
+        failed = False
+        scope = sample_load_read_scope()
+        scope.__enter__()
+        try:
+            try:
+                yield
+            except Exception:
+                failed = True
+                raise
+            finally:
+                self.__dict__["_metric_transition_depth"] = depth
+                if depth == 0:
+                    pending = self.__dict__.pop("_metric_transition_refresh", {})
+                    self.__dict__["_metric_transition_flushing"] = True
+                    self.__dict__["_metric_transition_results_flushed"] = False
+                    try:
+                        if pending.get("freshness"):
+                            self._update_metric_freshness_label()
+                        elif pending.get("workflow"):
+                            self._sync_workflow_controls()
+                        if pending.get("results") and not self.__dict__.get(
+                            "_metric_transition_results_flushed"
+                        ):
+                            self._update_sample_results_panel()
+                    except Exception:
+                        if not failed:
+                            raise
+                    finally:
+                        self.__dict__.pop("_metric_transition_flushing", None)
+                        self.__dict__.pop("_metric_transition_results_flushed", None)
+        finally:
+            scope.__exit__(None, None, None)
+
+    def _defer_metric_transition_refresh(self, kind: str) -> bool:
+        if int(self.__dict__.get("_metric_transition_depth") or 0) <= 0:
+            return False
+        pending = self.__dict__.setdefault(
+            "_metric_transition_refresh",
+            {"freshness": False, "results": False, "workflow": False},
+        )
+        pending[kind] = True
+        return True
+
+    def _release_metric_preview_reuse(self) -> None:
+        self.__dict__["_metric_preview_reuse"] = None
+
+    def _metric_preview_reuse_get(self, kind: str, key: tuple) -> Any:
+        bucket = self.__dict__.get("_metric_preview_reuse")
+        if not isinstance(bucket, dict):
+            return None
+        if bucket.get("sample_id") != str(self.__dict__.get("_current_sample_id") or ""):
+            self._release_metric_preview_reuse()
+            return None
+        entry = bucket.get(kind)
+        if not isinstance(entry, tuple) or entry[0] != key:
+            return None
+        return entry[1]
+
+    def _metric_preview_reuse_put(self, kind: str, key: tuple, value: Any) -> None:
+        sample_id = str(self.__dict__.get("_current_sample_id") or "")
+        if not sample_id:
+            return
+        bucket = self.__dict__.get("_metric_preview_reuse")
+        if not isinstance(bucket, dict) or bucket.get("sample_id") != sample_id:
+            bucket = {"sample_id": sample_id}
+            self.__dict__["_metric_preview_reuse"] = bucket
+        bucket[kind] = (key, value)
+
     def _load_sample_from_tree_item(self, item: QTreeWidgetItem) -> None:
+        with self._metric_transition():
+            self._load_sample_from_tree_item_body(item)
+
+    def _load_sample_from_tree_item_body(self, item: QTreeWidgetItem) -> None:
         data = self._tree_item_meta(item)
         if not data or data.get("item_type") != ITEM_TYPE_SAMPLE:
             return
@@ -7523,7 +7706,7 @@ class MainWindow(QMainWindow):
         self._update_playback_controls_state()
 
     def _load_sample_data_context(self, *, render_full_preview: bool = True) -> bool:
-        with sample_load_read_scope():
+        with self._metric_transition():
             self.__dict__["_sample_load_refresh_deferred"] = True
             self.__dict__["_sample_load_refresh_pending"] = False
             try:
@@ -7533,7 +7716,10 @@ class MainWindow(QMainWindow):
             finally:
                 self.__dict__["_sample_load_refresh_deferred"] = False
                 if self.__dict__.pop("_sample_load_refresh_pending", False):
-                    self._update_sample_results_panel()
+                    if int(self.__dict__.get("_metric_transition_depth") or 0) > 0:
+                        self._defer_metric_transition_refresh("results")
+                    else:
+                        self._update_sample_results_panel()
 
     def _load_sample_data_context_body(self, *, render_full_preview: bool = True) -> bool:
         path = self._sample_file_path()
