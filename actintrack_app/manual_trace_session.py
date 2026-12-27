@@ -237,6 +237,13 @@ class ManualTraceSession:
         ]
 
     def redraw(self) -> None:
+        if not self.editing:
+            track = self._require_editable_track()
+            if frame_status(track, self.frame_index) != STATUS_MISSING:
+                raise ManualTraceSessionError("Start an edit before redrawing.")
+            self.editing = True
+            self.draft_points = []
+            return
         self._require_editing()
         self.draft_points = []
 

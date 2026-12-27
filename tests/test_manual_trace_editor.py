@@ -24,7 +24,14 @@ from actintrack_app.manual_trace_dialog import TraceFilamentsDialog
 from actintrack_app.manual_trace_session import ManualTraceSession
 from actintrack_app.manual_trace_view import LetterboxView, oriented_to_raw_point, raw_to_oriented_points
 from actintrack_app.manual_track_persistence import load_manual_tracks
-from actintrack_app.manual_tracks import STATUS_CONFIRMED, STATUS_FINISHED, STATUS_PENDING, get_track, stored_decision
+from actintrack_app.manual_tracks import (
+    STATUS_CONFIRMED,
+    STATUS_FINISHED,
+    STATUS_MISSING,
+    STATUS_PENDING,
+    get_track,
+    stored_decision,
+)
 from actintrack_app.media_capabilities import SampleMediaType
 from actintrack_app.orientation import OrientationState, apply_orientation, oriented_frame_size
 from actintrack_app.project_manager import create_project_structure
@@ -552,3 +559,39 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         self.assertIsNone(dialog.canvas._oriented)
         self.assertIsNone(dialog.canvas._pixmap)
         self.assertFalse(np.array_equal(confirmed, np.zeros_like(confirmed)))
+
+    def test_missing_redraw_after_reopen_keeps_missing_until_confirm(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        dialog.session.add_named_track("Cable")
+        dialog.session.begin_edit()
+        dialog.session.add_point(8.0, 8.0)
+        dialog.session.add_point(20.0, 16.0)
+        dialog.session.confirm_edit()
+        dialog.session.set_frame(1)
+        dialog.session.mark_selected_missing()
+        dialog.session.set_frame(2)
+        dialog.session.finish_selected_tracking()
+        dialog.session.reopen_selected_tracking()
+        dialog.session.set_frame(1)
+        dialog._refresh()
+        self.assertEqual(dialog.session.selected_status(), STATUS_MISSING)
+        self.assertTrue(dialog.btn_redraw.isEnabled())
+        self.assertFalse(dialog.btn_edit.isEnabled())
+        dialog.session.redraw()
+        dialog._refresh()
+        self.assertTrue(dialog.session.editing)
+        self.assertEqual(dialog.session.selected_status(), STATUS_MISSING)
+        dialog.session.cancel_edit()
+        dialog._refresh()
+        self.assertEqual(dialog.session.selected_status(), STATUS_MISSING)
+        dialog.session.redraw()
+        dialog.session.add_point(9.0, 9.0)
+        dialog.session.add_point(18.0, 15.0)
+        dialog.session.confirm_edit()
+        self.assertEqual(dialog.session.selected_status(), STATUS_CONFIRMED)
+        loaded = load_manual_tracks(root, sample_id)
+        assert loaded is not None
+        decision = stored_decision(get_track(loaded, dialog.session.selected_track_id), 1)
+        assert decision is not None
+        self.assertEqual(decision.status, STATUS_CONFIRMED)

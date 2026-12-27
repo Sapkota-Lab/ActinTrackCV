@@ -162,9 +162,7 @@ def frame_status(track: ManualTrack, frame_index: int) -> str:
     decision = track.decisions.get(frame)
     if decision is not None:
         return decision.status
-    if reference_decision(track, frame) is not None:
-        return STATUS_PENDING
-    return STATUS_NOT_STARTED
+    return STATUS_PENDING
 
 
 def stored_decision(

@@ -750,7 +750,9 @@ class TraceFilamentsDialog(QDialog):
         self.btn_missing.setEnabled(selected and not unfinished and not finished)
         self.btn_finish_track.setEnabled(selected and not unfinished and not finished)
         self.btn_reopen.setEnabled(selected and not unfinished and finished)
-        self.btn_redraw.setEnabled(editing)
+        self.btn_redraw.setEnabled(
+            editing or (selected and missing and not unfinished and not finished)
+        )
         self.btn_cancel.setEnabled(editing)
         self.btn_confirm.setEnabled(editing and len(self.session.draft_points) >= 2)
         self.btn_accept_next.setEnabled(self.session.has_eligible_pending())

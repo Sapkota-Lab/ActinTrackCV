@@ -133,7 +133,7 @@ class ManualTrackModelTests(unittest.TestCase):
         document = _document()
         track = _started_track(document, start_frame=3)
         self.assertEqual(frame_status(track, 2), STATUS_NOT_STARTED)
-        self.assertEqual(frame_status(track, 3), STATUS_NOT_STARTED)
+        self.assertEqual(frame_status(track, 3), STATUS_PENDING)
         confirm_frame(document, "trk_a", 3, POINTS_A)
         confirm_frame(document, "trk_a", 5, POINTS_B)
         with self.assertRaises(ManualTrackError) as raised:
@@ -473,6 +473,13 @@ class ManualTrackPersistenceTests(unittest.TestCase):
         self.assertIsNone(stored_decision(get_track(document, "trk_a"), 1))
         self.assertIsNone(stored_decision(get_track(document, "trk_b"), 1))
         self.assertEqual(stored_decision(get_track(document, "trk_c"), 1).status, STATUS_MISSING)
+
+    def test_pending_before_first_confirmation_still_requires_guide_to_accept(self) -> None:
+        document = _document()
+        track = _started_track(document, start_frame=0)
+        self.assertEqual(frame_status(track, 0), STATUS_PENDING)
+        with self.assertRaises(ManualTrackError):
+            accept_and_next(document, 0)
 
     def test_confirm_and_load_reject_out_of_bounds_and_duplicate_geometry(self) -> None:
         document = _document()
