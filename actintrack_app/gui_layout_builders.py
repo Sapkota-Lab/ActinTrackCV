@@ -1083,6 +1083,14 @@ def build_inspector_actions(window: MainWindow) -> QWidget:
     row.addWidget(window._workbench_action_mode_slot, stretch=1)
     row.addWidget(window.btn_run_metrics, stretch=1)
     outer.addLayout(row)
+    window.btn_trace_filaments = QPushButton("Trace Filaments")
+    window.btn_trace_filaments.setToolTip(
+        "Trace named F-actin filaments on the current video sample."
+    )
+    window.btn_trace_filaments.clicked.connect(window._on_trace_filaments)
+    apply_workbench_action_button(window.btn_trace_filaments, expanding=True)
+    window.btn_trace_filaments.hide()
+    outer.addWidget(window.btn_trace_filaments)
     window._inspector_actions = host
     host.hide()
     return host

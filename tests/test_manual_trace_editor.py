@@ -1,0 +1,310 @@
+"""VO-5 Trace Filaments editor: decode, mapping, Qt interactions, and failures."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import cv2
+import numpy as np
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from actintrack_app.condition_group_manager import create_condition_group
+from actintrack_app.gui import MainWindow
+from actintrack_app.manual_trace_decode import ManualTraceDecodeError, VerifiedVideoFrames
+from actintrack_app.manual_trace_dialog import TraceFilamentsDialog
+from actintrack_app.manual_trace_session import ManualTraceSession
+from actintrack_app.manual_trace_view import LetterboxView, oriented_to_raw_point, raw_to_oriented_points
+from actintrack_app.manual_track_persistence import load_manual_tracks
+from actintrack_app.manual_tracks import STATUS_CONFIRMED, STATUS_FINISHED, STATUS_PENDING, get_track, stored_decision
+from actintrack_app.media_capabilities import SampleMediaType
+from actintrack_app.orientation import OrientationState, apply_orientation, oriented_frame_size
+from actintrack_app.project_manager import create_project_structure
+from actintrack_app.sample_service import create_sample_from_data
+
+
+def _solid_frame(value: int, shape: tuple[int, int] = (48, 64)) -> np.ndarray:
+    frame = np.full((shape[0], shape[1], 3), int(value), dtype=np.uint8)
+    frame[8:16, 8:16] = (255, value, 0)
+    return frame
+
+
+def _write_video(path: Path, frames: list[np.ndarray]) -> bool:
+    height, width = frames[0].shape[:2]
+    writer = cv2.VideoWriter(
+        str(path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        5.0,
+        (width, height),
+    )
+    if not writer.isOpened():
+        writer.release()
+        return False
+    try:
+        for frame in frames:
+            writer.write(frame)
+    finally:
+        writer.release()
+    return path.is_file() and path.stat().st_size > 0
+
+
+def _write_png(path: Path) -> None:
+    cv2.imwrite(str(path), _solid_frame(40, (32, 32)))
+
+
+class ManualTraceDecodeAndViewTests(unittest.TestCase):
+    def test_sequential_decode_returns_the_requested_frame(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clip.avi"
+            frames = [_solid_frame(value) for value in (20, 80, 140, 200)]
+            if not _write_video(path, frames):
+                self.skipTest("MJPG encoder is unavailable")
+            reader = VerifiedVideoFrames(path)
+            try:
+                self.assertEqual(reader.frame_count, 4)
+                second = reader.frame(2)
+                first = reader.frame(0)
+                self.assertGreater(float(second.mean()), float(first.mean()) + 40.0)
+                with self.assertRaises(ManualTraceDecodeError):
+                    reader.frame(9)
+            finally:
+                reader.close()
+
+    def test_letterbox_and_orientation_round_trip_pixel_centers(self) -> None:
+        orientation = OrientationState(mirror_y_axis=True, flipped_180=True)
+        raw_width, raw_height = 64, 48
+        oriented_w, oriented_h = oriented_frame_size(raw_width, raw_height, orientation)
+        view = LetterboxView.fit(
+            image_width=oriented_w,
+            image_height=oriented_h,
+            widget_width=400,
+            widget_height=200,
+            zoom=1.0,
+        )
+        raw = (12.0, 18.0)
+        oriented = raw_to_oriented_points(
+            (raw,),
+            raw_width=raw_width,
+            raw_height=raw_height,
+            orientation=orientation,
+        )[0]
+        wx, wy = view.oriented_to_widget(*oriented)
+        mapped = view.widget_to_oriented(wx, wy)
+        self.assertIsNotNone(mapped)
+        assert mapped is not None
+        back = oriented_to_raw_point(
+            mapped[0],
+            mapped[1],
+            raw_width=raw_width,
+            raw_height=raw_height,
+            orientation=orientation,
+        )
+        self.assertAlmostEqual(back[0], raw[0], places=6)
+        self.assertAlmostEqual(back[1], raw[1], places=6)
+        self.assertIsNone(view.widget_to_oriented(1.0, 1.0))
+
+
+class ManualTraceEditorGuiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _workspace_with_video(self) -> tuple[Path, str, Path]:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        root = tmp / "ws"
+        create_project_structure(root)
+        breed = create_condition_group(root, "WT").id
+        source = tmp / "clip.avi"
+        frames = [_solid_frame(value) for value in (30, 90, 150, 210)]
+        if not _write_video(source, frames):
+            self.skipTest("MJPG encoder is unavailable")
+        _batch, row = create_sample_from_data(root, breed, source)
+        return root, str(row["sample_id"]), root / str(row["stored_path"])
+
+    def _open_window(self, root: Path) -> MainWindow:
+        with patch("actintrack_app.gui.default_workspace_root", return_value=root), patch(
+            "actintrack_app.gui.DEFAULT_SOURCE_ROOT", root
+        ):
+            window = MainWindow()
+        window._project_root = root
+        return window
+
+    def _open_dialog(
+        self,
+        root: Path,
+        sample_id: str,
+        video_path: Path,
+        *,
+        orientation: OrientationState | None = None,
+    ) -> TraceFilamentsDialog:
+        dialog = TraceFilamentsDialog(
+            None,
+            root=root,
+            sample_id=sample_id,
+            video_path=video_path,
+            orientation=orientation or OrientationState(),
+        )
+        dialog.show()
+        QApplication.processEvents()
+
+        def _close_dialog() -> None:
+            dialog.session.cancel_edit()
+            dialog.close()
+
+        self.addCleanup(_close_dialog)
+        return dialog
+
+    def test_workbench_action_is_video_only_and_image_preview_still_loads(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video()
+        window = self._open_window(root)
+        window.show()
+        QApplication.processEvents()
+        try:
+            row = window._sample_row_for_id(sample_id)
+            window._set_active_sample(row)
+            window._load_sample_data_context()
+            QApplication.processEvents()
+            self.assertFalse(window.btn_trace_filaments.isHidden())
+            self.assertTrue(window._act_trace_filaments.isEnabled())
+            png = root.parent / "cell.png"
+            _write_png(png)
+            _batch, image_row = create_sample_from_data(root, str(row["group"]), png)
+            window._set_active_sample(image_row if isinstance(image_row, dict) else dict(image_row))
+            window._load_sample_data_context()
+            QApplication.processEvents()
+            self.assertEqual(
+                window._sample_media_type_for_id(str(image_row["sample_id"])),
+                SampleMediaType.IMAGE,
+            )
+            self.assertTrue(window.btn_trace_filaments.isHidden())
+            self.assertFalse(window._act_trace_filaments.isEnabled())
+            self.assertIsNotNone(window._base_frame)
+        finally:
+            window.close()
+
+    def test_trace_confirm_reopen_and_orientation_round_trip(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        orientation = OrientationState(mirror_y_axis=True)
+        dialog = self._open_dialog(root, sample_id, stored, orientation=orientation)
+        dialog.edit_name.setText("Cable 1")
+        dialog._add_track()
+        dialog.session.begin_edit()
+        raw_points = ((10.0, 12.0), (28.0, 20.0), (40.0, 30.0))
+        view = dialog.canvas.view()
+        assert view is not None
+        for raw in raw_points:
+            oriented = raw_to_oriented_points(
+                (raw,),
+                raw_width=dialog.session.raw_width,
+                raw_height=dialog.session.raw_height,
+                orientation=orientation,
+            )[0]
+            wx, wy = view.oriented_to_widget(*oriented)
+            QTest.mouseClick(
+                dialog.canvas,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+                QPoint(int(round(wx)), int(round(wy))),
+            )
+            QApplication.processEvents()
+        QTest.keyClick(dialog, Qt.Key.Key_Return)
+        QApplication.processEvents()
+        loaded = load_manual_tracks(root, sample_id)
+        self.assertIsNotNone(loaded)
+        assert loaded is not None
+        track = get_track(loaded, dialog.session.selected_track_id)
+        self.assertEqual(track.name, "Cable 1")
+        decision = stored_decision(track, 0)
+        self.assertIsNotNone(decision)
+        assert decision is not None
+        self.assertEqual(decision.status, STATUS_CONFIRMED)
+        self.assertEqual(len(decision.points), 3)
+        for actual, expected in zip(decision.points, raw_points):
+            self.assertAlmostEqual(actual[0], expected[0], delta=1.0)
+            self.assertAlmostEqual(actual[1], expected[1], delta=1.0)
+        dialog.session.step_frame(1)
+        dialog.session.finish_selected_tracking()
+        self.assertEqual(dialog.session.selected_status(), STATUS_FINISHED)
+        dialog.session.reopen_selected_tracking()
+        dialog.session.set_frame(0)
+        self.assertEqual(dialog.session.selected_status(), STATUS_CONFIRMED)
+
+    def test_shortcuts_do_not_steal_text_edits_or_accept_twice(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        dialog.edit_name.setFocus()
+        QTest.keyClicks(dialog.edit_name, "Alpha")
+        QTest.keyClick(dialog.edit_name, Qt.Key.Key_Return)
+        QApplication.processEvents()
+        self.assertEqual(dialog.session.document.tracks, [])
+        dialog._add_track()
+        dialog.session.begin_edit()
+        dialog.session.add_point(8.0, 8.0)
+        dialog.session.add_point(20.0, 16.0)
+        dialog.canvas.setFocus()
+        QTest.keyClick(dialog, Qt.Key.Key_Return)
+        QApplication.processEvents()
+        self.assertFalse(dialog.session.editing)
+        dialog.session.set_frame(1)
+        self.assertEqual(dialog.session.selected_status(), STATUS_PENDING)
+        dialog.canvas.setFocus()
+        QTest.keyClick(dialog, Qt.Key.Key_Return)
+        QApplication.processEvents()
+        loaded = load_manual_tracks(root, sample_id)
+        assert loaded is not None
+        track = get_track(loaded, dialog.session.selected_track_id)
+        first = stored_decision(track, 1)
+        self.assertIsNotNone(first)
+        dialog.session.undo_last()
+        self.assertIsNone(stored_decision(get_track(dialog.session.document, track.track_id), 1))
+
+    def test_unfinished_edit_blocks_frame_change_and_save_failure_keeps_previous(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        dialog.session.add_named_track("Keep")
+        dialog.session.begin_edit()
+        dialog.session.add_point(6.0, 6.0)
+        dialog.session.add_point(18.0, 14.0)
+        dialog.session.confirm_edit()
+        before = load_manual_tracks(root, sample_id)
+        dialog.session.begin_edit()
+        dialog.session.add_point(7.0, 7.0)
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Ok):
+            dialog._step(1)
+        self.assertEqual(dialog.session.frame_index, 0)
+        self.assertTrue(dialog.session.unfinished)
+        dialog.session.cancel_edit()
+        dialog.session.begin_edit()
+        dialog.session.draft_points = [(9.0, 9.0), (21.0, 15.0)]
+        with patch(
+            "actintrack_app.manual_trace_session.save_manual_tracks",
+            side_effect=OSError("disk full"),
+        ), patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Ok):
+            dialog._run(dialog.session.confirm_edit)
+        after = load_manual_tracks(root, sample_id)
+        assert before is not None and after is not None
+        before_pts = stored_decision(get_track(before, before.tracks[0].track_id), 0)
+        after_pts = stored_decision(get_track(after, after.tracks[0].track_id), 0)
+        assert before_pts is not None and after_pts is not None
+        self.assertEqual(before_pts.points, after_pts.points)
+        self.assertTrue(dialog.session.unfinished)
+
+    def test_dialog_shows_requested_source_frame(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        first = dialog._reader.frame(0)
+        dialog.session.set_frame(2)
+        dialog._refresh()
+        later = dialog._reader.frame(2)
+        self.assertGreater(float(later.mean()), float(first.mean()) + 40.0)
+        oriented = apply_orientation(later, OrientationState())
+        self.assertEqual(dialog.canvas._oriented.shape, oriented.shape)
+        np.testing.assert_array_equal(dialog.canvas._oriented, oriented)

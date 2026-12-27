@@ -3497,8 +3497,23 @@ class MainWindow(QMainWindow):
                 self._cropped_metric_mode = current
             self._sync_metric_mode_combo()
         self._sync_metric_settings_for_media()
+        self._sync_trace_filaments_action(not is_image)
         if self.__dict__.get("btn_playback_toggle") is not None:
             self._update_playback_controls_state()
+
+    def _sync_trace_filaments_action(self, is_video: bool) -> None:
+        button = self.__dict__.get("btn_trace_filaments")
+        if button is not None:
+            button.setVisible(bool(is_video))
+            button.setEnabled(bool(is_video) and self._current_sample is not None)
+        action = self.__dict__.get("_act_trace_filaments")
+        if action is not None:
+            action.setEnabled(bool(is_video) and self._current_sample is not None)
+
+    def _on_trace_filaments(self) -> None:
+        from actintrack_app.manual_trace_dialog import open_trace_filaments_dialog
+
+        open_trace_filaments_dialog(self)
 
     def _update_sample_results_panel(self) -> None:
         if self.__dict__.get("lbl_sample_results") is None:

@@ -257,6 +257,13 @@ def setup_application_menus(window: "MainWindow") -> None:
     act_rename.triggered.connect(window._on_rename_batch)
     sample_menu.addAction(act_rename)
 
+    act_trace = QAction("&Trace Filaments…", window)
+    act_trace.setToolTip("Trace named F-actin filaments on the current video sample.")
+    act_trace.triggered.connect(window._on_trace_filaments)
+    act_trace.setEnabled(False)
+    sample_menu.addAction(act_trace)
+    window._act_trace_filaments = act_trace
+
     analysis_menu = mb.addMenu("&Analysis")
     act_view_analysis = QAction("View &Analysis…", window)
     act_view_analysis.triggered.connect(window.show_analysis_view)

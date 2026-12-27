@@ -121,6 +121,26 @@ def add_track(
     return track
 
 
+def rename_track(document: ManualTrackDocument, track_id: str, name: str) -> ManualTrack:
+    track = get_track(document, track_id)
+    text = _require_text(name, label="name")
+    if track.name == text:
+        return track
+    _push_undo(document)
+    track.name = text
+    return track
+
+
+def recolor_track(document: ManualTrackDocument, track_id: str, color: str) -> ManualTrack:
+    track = get_track(document, track_id)
+    text = _require_text(color, label="color")
+    if track.color == text:
+        return track
+    _push_undo(document)
+    track.color = text
+    return track
+
+
 def get_track(document: ManualTrackDocument, track_id: str) -> ManualTrack:
     track = _find_track(document, track_id)
     if track is None:
