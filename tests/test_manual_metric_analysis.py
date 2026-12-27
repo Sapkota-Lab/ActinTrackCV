@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import cv2
 import numpy as np
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication
 
 from actintrack_app.annotation_schema import build_sample_annotation
 from actintrack_app.condition_group_manager import create_condition_group
@@ -187,6 +187,21 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self) -> None:
+        self._warning_calls: list[tuple[str, str]] = []
+
+        def _record_warning(_parent, title, text) -> None:
+            self._warning_calls.append((str(title), str(text)))
+
+        self._warning_patch = patch(
+            "actintrack_app.gui.gui_dialogs.warning",
+            side_effect=_record_warning,
+        )
+        self._warning_patch.start()
+
+    def tearDown(self) -> None:
+        self._warning_patch.stop()
+
     def _workspace(
         self,
         *,
@@ -269,12 +284,6 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
         window.resize(1280, 800)
         window.show()
         QApplication.processEvents()
-        self._warning_patch = patch(
-            "actintrack_app.gui.gui_dialogs.warning",
-            return_value=QMessageBox.StandardButton.Ok,
-        )
-        self._warning_patch.start()
-        self.addCleanup(self._warning_patch.stop)
         return window
 
     def _activate(self, window: MainWindow, sample_id: str) -> None:
@@ -419,18 +428,24 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
             self._activate(window, sample_id)
             self._run_manual(window, sample_id)
             self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+            self.assertTrue(
+                any("starting point" in text for _title, text in self._warning_calls),
+                self._warning_calls,
+            )
             window.combo_metric_mode.setCurrentIndex(
                 window.combo_metric_mode.findData("orientation")
             )
             QApplication.processEvents()
-            if window._cropped_preview is None or len(window._cropped_preview.frames) < 2:
-                self.skipTest("orientation preview does not have a second frame")
+            self.assertIsNotNone(window._cropped_preview)
+            assert window._cropped_preview is not None
+            self.assertGreaterEqual(len(window._cropped_preview.frames), 2)
             window._show_cropped_preview_frame(1)
             session = window._metric_analysis_session
             assert session is not None
             source = source_frame_index_for_preview_slot(
                 session.preview_source_frame_indices, 1
             )
+            self.assertIsNotNone(source)
             window.combo_metric_mode.setCurrentIndex(
                 window.combo_metric_mode.findData(INSPECTION_MODE_MANUAL_ORIENTATION)
             )
@@ -438,12 +453,12 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
             switched = window._metric_analysis_session
             self.assertIsNotNone(switched)
             assert switched is not None
+            self.assertIn(source, switched.preview_source_frame_indices or ())
             kept = source_frame_index_for_preview_slot(
                 switched.preview_source_frame_indices,
                 window._preview_frame_index,
             )
-            if source in (switched.preview_source_frame_indices or ()):
-                self.assertEqual(kept, source)
+            self.assertEqual(kept, source)
         finally:
             window.close()
 
