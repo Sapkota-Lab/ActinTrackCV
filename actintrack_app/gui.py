@@ -3693,6 +3693,13 @@ class MainWindow(QMainWindow):
         action = self.__dict__.get("_act_trace_filaments")
         if action is not None:
             action.setEnabled(bool(is_video) and self._current_sample is not None)
+        manual_action = self.__dict__.get("_act_manual_filament_orientation")
+        if manual_action is not None:
+            video_selected = bool(is_video) and (
+                self.__dict__.get("_current_sample") is not None
+                or bool(self.__dict__.get("_current_sample_id"))
+            )
+            manual_action.setEnabled(video_selected)
 
     def _on_trace_filaments(self) -> None:
         from actintrack_app.manual_trace_dialog import open_trace_filaments_dialog

@@ -10,7 +10,7 @@ import csv
 import io
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from actintrack_app.manual_measurement_freshness import (
     FRESHNESS_CURRENT,
@@ -29,6 +29,10 @@ from actintrack_app.manual_measurements import (
     ManualCoverageRow,
     ManualFilamentFrameResult,
     summarize_manual_measurements,
+)
+from actintrack_app.manual_track_persistence import (
+    ManualTrackPersistenceError,
+    load_manual_tracks,
 )
 
 SOURCE_FRAME_INDEX_BASIS = "0-based original source frame index"
@@ -65,6 +69,7 @@ class ManualFrameDisplay:
 @dataclass(frozen=True)
 class ManualTrackDisplay:
     track_id: str
+    track_name: str
     pooled_median_deg: float | None
     equal_frame_median_deg: float | None
     accepted_local_count: int
@@ -174,8 +179,32 @@ def load_manual_filament_orientation_display(
         track_ids=selected,
         source_frame_start=source_frame_start,
         source_frame_end=source_frame_end,
+        track_names=current_manual_track_names(root, sample_id, snapshot),
     )
     return display
+
+
+def current_manual_track_names(
+    root: Path,
+    sample_id: str,
+    snapshot: ManualMeasurementSnapshot | None = None,
+) -> dict[str, str]:
+    """Prefer live track names; fall back to snapshot names, then IDs."""
+    names: dict[str, str] = {}
+    if snapshot is not None:
+        for item in snapshot.result.filament_frames:
+            names[item.track_id] = item.track_name or item.track_id
+        for row in snapshot.result.coverage:
+            names.setdefault(row.track_id, row.track_id)
+    try:
+        document = load_manual_tracks(Path(root), sample_id)
+    except (OSError, ManualTrackPersistenceError):
+        document = None
+    if document is not None:
+        for track in document.tracks:
+            names[track.track_id] = track.name or track.track_id
+    return names
+
 
 def summarize_saved_manual_snapshot(
     snapshot: ManualMeasurementSnapshot,
@@ -183,6 +212,7 @@ def summarize_saved_manual_snapshot(
     track_ids: Sequence[str] | None = None,
     source_frame_start: int | None = None,
     source_frame_end: int | None = None,
+    track_names: Mapping[str, str] | None = None,
 ) -> ManualFilamentOrientationDisplay:
     """Filter a current snapshot, then compute VO-6A summaries once."""
     result = snapshot.result
@@ -190,6 +220,7 @@ def summarize_saved_manual_snapshot(
     if not available:
         available = tuple(dict.fromkeys(row.track_id for row in result.coverage))
     selected = tuple(str(track_id) for track_id in (track_ids if track_ids is not None else available))
+    names = dict(track_names or {})
     start = result.frame_start if source_frame_start is None else int(source_frame_start)
     end = result.frame_end if source_frame_end is None else int(source_frame_end)
     if end < start:
@@ -243,7 +274,7 @@ def summarize_saved_manual_snapshot(
         source_frame_start=start,
         source_frame_end=end,
         available_track_ids=available,
-        track_frames=tuple(_track_frame_display(item) for item in filtered_frames),
+        track_frames=tuple(_track_frame_display(item, names) for item in filtered_frames),
         coverage=filtered_coverage,
         frames=tuple(
             ManualFrameDisplay(
@@ -259,6 +290,7 @@ def summarize_saved_manual_snapshot(
         tracks=tuple(
             ManualTrackDisplay(
                 track_id=item.track_id,
+                track_name=_resolved_track_name(item.track_id, names, snapshot),
                 pooled_median_deg=item.pooled_median_deg,
                 equal_frame_median_deg=item.equal_frame_median_deg,
                 accepted_local_count=item.accepted_local_count,
@@ -495,10 +527,28 @@ def manual_filament_orientation_copy_text(display: ManualFilamentOrientationDisp
     return "\n".join(lines)
 
 
-def _track_frame_display(item: ManualFilamentFrameResult) -> ManualTrackFrameDisplay:
+def _resolved_track_name(
+    track_id: str,
+    names: Mapping[str, str],
+    snapshot: ManualMeasurementSnapshot,
+) -> str:
+    live = str(names.get(track_id) or "").strip()
+    if live:
+        return live
+    for item in snapshot.result.filament_frames:
+        if item.track_id == track_id and item.track_name:
+            return item.track_name
+    return track_id
+
+
+def _track_frame_display(
+    item: ManualFilamentFrameResult,
+    names: Mapping[str, str] | None = None,
+) -> ManualTrackFrameDisplay:
+    resolved = str((names or {}).get(item.track_id) or "").strip()
     return ManualTrackFrameDisplay(
         track_id=item.track_id,
-        track_name=item.track_name,
+        track_name=resolved or item.track_name or item.track_id,
         source_frame_index=item.frame_index,
         display_frame=item.frame_index + 1,
         median_angle_relative_nucleus_deg=item.median_angle_relative_nucleus_deg,

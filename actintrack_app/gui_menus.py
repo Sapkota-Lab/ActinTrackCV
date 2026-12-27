@@ -273,6 +273,7 @@ def setup_application_menus(window: "MainWindow") -> None:
         "Review saved manual Filament Orientation for the current video sample."
     )
     act_manual_orientation.triggered.connect(window._on_manual_filament_orientation)
+    act_manual_orientation.setEnabled(False)
     analysis_menu.addAction(act_manual_orientation)
     window._act_manual_filament_orientation = act_manual_orientation
 

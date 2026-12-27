@@ -23,6 +23,7 @@ from actintrack_app.condition_group_manager import create_condition_group
 from actintrack_app.gui import MainWindow
 from actintrack_app.manual_filament_orientation_display import (
     SOURCE_FRAME_INDEX_BASIS,
+    current_manual_track_names,
     load_manual_filament_orientation_display,
     manual_filament_orientation_csv,
     summarize_saved_manual_snapshot,
@@ -59,12 +60,16 @@ from actintrack_app.manual_tracks import (
     confirm_frame,
     mark_missing,
     new_manual_track_document,
+    rename_track,
 )
 from actintrack_app.metadata import save_sample_crop_annotation
 from actintrack_app.orientation import OrientationState, RectROI
 from actintrack_app.project_manager import create_project_structure
 from actintrack_app.sample_service import create_sample_from_data
-from actintrack_app.schema_compat import manual_tracks_archive_dir
+from actintrack_app.schema_compat import (
+    draft_video_structural_orientation_path,
+    manual_tracks_archive_dir,
+)
 from actintrack_app.scientific_annotations import CellRegion, CutoffBoundary, NucleusReference
 from actintrack_app.utils import CROP_METADATA_JSON, METADATA_DIR
 
@@ -72,6 +77,14 @@ from actintrack_app.utils import CROP_METADATA_JSON, METADATA_DIR
 RAW_W, RAW_H = 64, 48
 PATH = ((10.0, 12.0), (28.0, 20.0), (40.0, 30.0))
 PATH_B = ((12.0, 30.0), (24.0, 18.0), (36.0, 14.0))
+SIX_TRACKS = (
+    ("trk_a", "Cable", "#4fc3f7", PATH),
+    ("trk_b", "Bundle", "#81c784", PATH_B),
+    ("trk_c", "Strand", "#ffb74d", ((14.0, 14.0), (26.0, 22.0), (38.0, 28.0))),
+    ("trk_d", "Fiber", "#e57373", ((16.0, 28.0), (28.0, 20.0), (40.0, 16.0))),
+    ("trk_e", "Cord", "#ba68c8", ((18.0, 12.0), (30.0, 18.0), (42.0, 26.0))),
+    ("trk_f", "Filament", "#4db6ac", ((20.0, 32.0), (32.0, 24.0), (44.0, 18.0))),
+)
 
 
 def _solid_frame(value: int) -> np.ndarray:
@@ -259,14 +272,20 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def _workspace(self, *, second_track: bool = False) -> tuple[Path, str, Path]:
+    def _workspace(
+        self,
+        *,
+        second_track: bool = False,
+        six_tracks: bool = False,
+        frame_count: int = 3,
+    ) -> tuple[Path, str, Path]:
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
         root = tmp / "ws"
         create_project_structure(root)
         breed = create_condition_group(root, "WT").id
         source = tmp / "clip.avi"
-        frames = [_solid_frame(value) for value in (30, 90, 150)]
+        frames = [_solid_frame(30 + (index * 8) % 180) for index in range(frame_count)]
         if not _write_video(source, frames):
             self.skipTest("MJPG encoder is unavailable")
         _batch, row = create_sample_from_data(root, breed, source)
@@ -298,13 +317,22 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
             raw_width=RAW_W,
             raw_height=RAW_H,
         )
-        add_track(document, track_id="trk_a", name="Cable", color="#4fc3f7", start_frame=0)
-        confirm_frame(document, "trk_a", 0, PATH)
-        confirm_frame(document, "trk_a", 1, PATH)
-        if second_track:
-            add_track(document, track_id="trk_b", name="Other", color="#81c784", start_frame=0)
-            confirm_frame(document, "trk_b", 0, PATH_B)
-            mark_missing(document, "trk_b", 1)
+        if six_tracks:
+            last = frame_count - 1
+            for track_id, name, color, path in SIX_TRACKS:
+                add_track(document, track_id=track_id, name=name, color=color, start_frame=0)
+                for frame_index in range(min(10, frame_count)):
+                    confirm_frame(document, track_id, frame_index, path)
+                if last >= 10:
+                    mark_missing(document, track_id, 10)
+        else:
+            add_track(document, track_id="trk_a", name="Cable", color="#4fc3f7", start_frame=0)
+            confirm_frame(document, "trk_a", 0, PATH)
+            confirm_frame(document, "trk_a", 1, PATH)
+            if second_track:
+                add_track(document, track_id="trk_b", name="Other", color="#81c784", start_frame=0)
+                confirm_frame(document, "trk_b", 0, PATH_B)
+                mark_missing(document, "trk_b", 1)
         save_manual_tracks(root, document)
         save_manual_measurement_settings(
             root,
@@ -359,12 +387,21 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
             view = inspectors[0]
             self.assertIsInstance(view, ManualFilamentOrientationWindow)
             self.assertTrue(view._display is not None and view._display.is_current)
+            self.assertIn("All locations", view.lbl_summaries.text())
             self.assertIn("Equal frames", view.lbl_summaries.text())
             self.assertIn("Equal filaments", view.lbl_summaries.text())
-            self.assertIn("median of per-frame equal-filament summaries", view.lbl_summaries.text())
-            self.assertIn("median of per-track equal-frame summaries", view.lbl_summaries.text())
+            self.assertIn("per-frame equal-filament summaries", view.lbl_equal_frames.toolTip())
+            self.assertIn("per-track equal-frame summaries", view.lbl_equal_filaments.toolTip())
+            self.assertIn("accepted local samples", view.lbl_all_locations.toolTip())
+            self.assertNotIn("median of per-frame", view.lbl_summaries.text())
             self.assertGreater(view.tbl_track_frames.rowCount(), 0)
             self.assertGreater(view.tbl_coverage.rowCount(), 0)
+            self.assertEqual(view.list_tracks.item(0).text(), "Cable")
+            self.assertEqual(view.list_tracks.item(0).toolTip(), "trk_a")
+            self.assertEqual(view.tbl_track_frames.item(0, 0).text(), "Cable")
+            self.assertEqual(view.tbl_track_frames.item(0, 0).toolTip(), "trk_a")
+            self.assertRegex(view.lbl_all_locations.text(), r"All locations: -?\d+\.\d{3}$")
+            self.assertNotRegex(view.tbl_track_frames.item(0, 3).text(), r"\d+\.\d{4,}")
             pooled = view._display.video_pooled_median_deg
             self.assertIsNotNone(pooled)
             view.copy_summaries()
@@ -450,6 +487,174 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
         self.assertTrue(second.is_file())
         archives = list(manual_tracks_archive_dir(root).glob(f"{sample_id}.*.json"))
         self.assertEqual(len(archives), 2)
+
+    def test_six_track_filters_names_precision_and_applied_export(self) -> None:
+        root, sample_id, stored = self._workspace(six_tracks=True, frame_count=15)
+        main = self._open(root)
+        try:
+            status = main.run_metrics_for_sample_id(sample_id)
+            self.assertIn(status, {"analyzed", "error"})
+            snapshot = load_manual_measurement_snapshot(root, sample_id)
+            self.assertIsNotNone(snapshot)
+            view = ManualFilamentOrientationWindow(
+                root, sample_id, media_path=stored, sample_label="clip"
+            )
+            try:
+                view.show()
+                QApplication.processEvents()
+                self.assertTrue(view._display is not None and view._display.is_current)
+                self.assertEqual(view.list_tracks.count(), 6)
+                self.assertEqual(
+                    [view.list_tracks.item(index).text() for index in range(6)],
+                    [name for _track_id, name, _color, _path in SIX_TRACKS],
+                )
+                self.assertEqual(view.list_tracks.item(5).toolTip(), "trk_f")
+                self.assertEqual(view.tabs.count(), 4)
+                self.assertIs(view.tabs.widget(0), view.tbl_track_frames)
+                self.assertGreaterEqual(view.tbl_track_frames.rowCount(), 6)
+                self.assertGreaterEqual(view.list_tracks.viewport().height(), 80)
+                header = view.tbl_track_frames.horizontalHeader()
+                for column in range(view.tbl_track_frames.columnCount()):
+                    label = view.tbl_track_frames.horizontalHeaderItem(column).text()
+                    self.assertGreaterEqual(
+                        header.sectionSize(column),
+                        header.fontMetrics().horizontalAdvance(label),
+                    )
+                view.resize(1100, 760)
+                QApplication.processEvents()
+                self.assertGreater(view.tbl_track_frames.width(), 400)
+                pooled = view._display.video_pooled_median_deg
+                self.assertIsNotNone(pooled)
+                self.assertEqual(
+                    view.lbl_all_locations.text(),
+                    f"All locations: {float(pooled):.3f}",
+                )
+                self.assertIn(snapshot.run_id, view.lbl_status.toolTip())
+                self.assertNotIn(snapshot.run_id, view.lbl_status.text())
+                csv_text = manual_filament_orientation_csv(view._display)
+                csv_rows = list(csv.DictReader(io.StringIO(csv_text)))
+                pooled_row = next(
+                    row for row in csv_rows if row["value_name"] == "video_pooled_median_deg"
+                )
+                self.assertIn("trk_a", csv_text)
+                self.assertEqual(pooled_row["value"], repr(float(pooled)))
+                self.assertEqual(pooled_row["track_id"], "")
+                for index in range(view.list_tracks.count()):
+                    view.list_tracks.item(index).setSelected(index < 2)
+                view.spin_start.setValue(2)
+                view.spin_end.setValue(6)
+                self.assertFalse(view.btn_copy.isEnabled())
+                self.assertFalse(view.btn_csv.isEnabled())
+                QApplication.clipboard().setText("unchanged")
+                view.copy_summaries()
+                self.assertEqual(QApplication.clipboard().text(), "unchanged")
+                view.btn_apply.click()
+                self.assertEqual(view._display.selected_track_ids, ("trk_a", "trk_b"))
+                self.assertEqual(view._display.source_frame_start, 2)
+                self.assertEqual(view._display.source_frame_end, 6)
+                self.assertTrue(
+                    all(item.track_id in {"trk_a", "trk_b"} for item in view._display.track_frames)
+                )
+                self.assertTrue(
+                    all(2 <= item.source_frame_index <= 6 for item in view._display.track_frames)
+                )
+                self.assertTrue(view.btn_copy.isEnabled())
+                view.copy_summaries()
+                copied = QApplication.clipboard().text()
+                self.assertIn(repr(float(view._display.video_pooled_median_deg)), copied)
+                filtered_csv = manual_filament_orientation_csv(view._display)
+                self.assertIn("trk_a", filtered_csv)
+                self.assertNotIn("trk_c", filtered_csv)
+            finally:
+                view.close()
+        finally:
+            main.close()
+
+    def test_open_window_edits_block_stale_export(self) -> None:
+        root, sample_id, stored = self._workspace()
+        main = self._open(root)
+        try:
+            main.run_metrics_for_sample_id(sample_id)
+            view = ManualFilamentOrientationWindow(
+                root, sample_id, media_path=stored, sample_label="clip"
+            )
+            try:
+                self.assertTrue(view._display is not None and view._display.is_current)
+                view.copy_summaries()
+                current_copy = QApplication.clipboard().text()
+                self.assertTrue(current_copy)
+                document = load_manual_tracks(root, sample_id)
+                assert document is not None
+                confirm_frame(document, "trk_a", 2, PATH)
+                save_manual_tracks(root, document)
+                QApplication.clipboard().setText("stale-guard")
+                view.copy_summaries()
+                self.assertEqual(QApplication.clipboard().text(), "stale-guard")
+                self.assertFalse(view.btn_csv.isEnabled())
+                self.assertIn("outdated", view.lbl_status.text().lower())
+                self.assertEqual(view.tbl_track_frames.rowCount(), 0)
+                self.assertIn("—", view.lbl_summaries.text())
+            finally:
+                view.close()
+        finally:
+            main.close()
+
+    def test_current_track_names_do_not_stale_results(self) -> None:
+        root, sample_id, stored = self._workspace()
+        main = self._open(root)
+        try:
+            main.run_metrics_for_sample_id(sample_id)
+            document = load_manual_tracks(root, sample_id)
+            assert document is not None
+            rename_track(document, "trk_a", "Renamed cable")
+            save_manual_tracks(root, document)
+            names = current_manual_track_names(root, sample_id)
+            self.assertEqual(names["trk_a"], "Renamed cable")
+            display = load_manual_filament_orientation_display(
+                root, sample_id, media_path=stored
+            )
+            self.assertTrue(display.is_current)
+            self.assertEqual(display.track_frames[0].track_name, "Renamed cable")
+            self.assertEqual(display.tracks[0].track_name, "Renamed cable")
+            view = ManualFilamentOrientationWindow(
+                root, sample_id, media_path=stored, sample_label="clip"
+            )
+            try:
+                self.assertEqual(view.list_tracks.item(0).text(), "Renamed cable")
+                self.assertEqual(view.list_tracks.item(0).toolTip(), "trk_a")
+                csv_text = manual_filament_orientation_csv(view._display)
+                self.assertIn("trk_a", csv_text)
+            finally:
+                view.close()
+        finally:
+            main.close()
+
+    def test_analysis_menu_opens_manual_only_video_without_structural_results(self) -> None:
+        root, sample_id, stored = self._workspace()
+        main = self._open(root)
+        try:
+            status = main.run_metrics_for_sample_id(sample_id)
+            self.assertIn(status, {"analyzed", "error"})
+            snapshot = load_manual_measurement_snapshot(root, sample_id)
+            self.assertIsNotNone(snapshot)
+            structural = draft_video_structural_orientation_path(root, sample_id)
+            if structural.is_file():
+                structural.unlink()
+            self.assertFalse(structural.is_file())
+            main._current_sample_id = sample_id
+            main._current_sample = {"sample_id": sample_id, "batch_name": "clip"}
+            main._sync_trace_filaments_action(True)
+            self.assertTrue(main._act_manual_filament_orientation.isEnabled())
+            main._on_manual_filament_orientation()
+            inspectors = list(main._measurement_inspectors)
+            self.assertEqual(len(inspectors), 1)
+            view = inspectors[0]
+            self.assertIsInstance(view, ManualFilamentOrientationWindow)
+            self.assertTrue(view._display is not None and view._display.is_current)
+            self.assertEqual(view._media_path, stored)
+            view.close()
+        finally:
+            main.close()
 
 
 if __name__ == "__main__":
