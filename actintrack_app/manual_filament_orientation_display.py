@@ -22,8 +22,7 @@ from actintrack_app.manual_measurement_freshness import (
 )
 from actintrack_app.manual_measurement_persistence import ManualMeasurementSnapshot
 from actintrack_app.manual_measurement_run import (
-    ManualMeasurementRunError,
-    build_manual_measurement_run_inputs,
+    build_manual_measurement_freshness_inputs,
     evaluate_manual_measurement_setup,
 )
 from actintrack_app.manual_measurements import (
@@ -31,7 +30,6 @@ from actintrack_app.manual_measurements import (
     ManualFilamentFrameResult,
     summarize_manual_measurements,
 )
-from actintrack_app.manual_trace_decode import ManualTraceDecodeError, VerifiedVideoFrames
 
 SOURCE_FRAME_INDEX_BASIS = "0-based original source frame index"
 DISPLAY_FRAME_INDEX_BASIS = "1-based display frame = source frame index + 1"
@@ -135,22 +133,12 @@ def load_manual_filament_orientation_display(
     )
     current_inputs = None
     if media_path is not None and setup.eligible:
-        reader = VerifiedVideoFrames(media_path)
-        try:
-            raw_width, raw_height = reader.raw_size
-            current_inputs = build_manual_measurement_run_inputs(
-                root,
-                sample_id,
-                source_path=media_path,
-                source_frame_count=reader.frame_count,
-                raw_width=raw_width,
-                raw_height=raw_height,
-                nucleus_pending_review=nucleus_pending_review,
-            )
-        except (ManualMeasurementRunError, ManualTraceDecodeError):
-            current_inputs = None
-        finally:
-            reader.close()
+        current_inputs = build_manual_measurement_freshness_inputs(
+            root,
+            sample_id,
+            source_path=media_path,
+            nucleus_pending_review=nucleus_pending_review,
+        )
     freshness = evaluate_manual_measurement_freshness(
         root,
         sample_id,

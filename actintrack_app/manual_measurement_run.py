@@ -7,13 +7,19 @@ Does not run on edits or preview.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from actintrack_app.annotation_schema import annotation_from_legacy
-from actintrack_app.manual_filament_geometry import nearest_pixel_center
+from actintrack_app.manual_filament_geometry import (
+    REASON_MASK_CENTER_OUTSIDE,
+    REASON_MASKED,
+    nearest_pixel_center,
+)
 from actintrack_app.manual_measurement_settings import (
     REASON_CALIBRATION,
     REASON_NUCLEUS,
@@ -25,14 +31,22 @@ from actintrack_app.manual_measurement_settings import (
     SPACING_UNIT_PX,
     SPACING_UNIT_UM,
     ManualMeasurementSettings,
+    ManualMeasurementSettingsError,
     load_manual_measurement_settings,
     resolved_restrict_to_analysis_region,
 )
 from actintrack_app.manual_measurements import (
+    REASON_NO_VALID_SAMPLES,
+    ManualFilamentFrameResult,
     ManualVideoMeasurementResult,
     measure_manual_video,
+    summarize_manual_measurements,
 )
-from actintrack_app.manual_track_persistence import load_manual_tracks
+from actintrack_app.manual_track_persistence import (
+    ManualTrackDraftCorruptError,
+    ManualTrackPersistenceError,
+    load_manual_tracks,
+)
 from actintrack_app.manual_tracks import STATUS_CONFIRMED, ManualTrackDocument
 from actintrack_app.metadata import get_sample_annotation
 from actintrack_app.orientation import (
@@ -42,12 +56,16 @@ from actintrack_app.orientation import (
     raw_point_to_oriented,
 )
 from actintrack_app.scientific_annotations import (
+    ScientificAnnotationError,
     cell_region_from_annotation,
     cutoff_boundary_from_annotation,
     nucleus_reference_from_annotation,
     valid_mask_crop_local,
 )
-from actintrack_app.scientific_calibration import calibration_from_annotation
+from actintrack_app.scientific_calibration import (
+    ANNOTATION_FIELD_SCIENTIFIC_CALIBRATION,
+    SampleScientificCalibration,
+)
 from actintrack_app.workflow_state import nucleus_requires_alignment_review
 
 
@@ -91,11 +109,31 @@ def evaluate_manual_measurement_setup(
     document: ManualTrackDocument | None = None,
     nucleus_pending_review: bool = False,
 ) -> ManualMeasurementSetup:
-    settings = load_manual_measurement_settings(root, sample_id)
-    annotation = get_sample_annotation(root, sample_id) or {}
-    region_valid = _analysis_region_valid(annotation)
-    restrict = resolved_restrict_to_analysis_region(settings, region_valid=region_valid)
-    tracks = document if document is not None else load_manual_tracks(root, sample_id)
+    try:
+        settings = load_manual_measurement_settings(root, sample_id)
+        annotation = get_sample_annotation(root, sample_id) or {}
+        if not isinstance(annotation, dict):
+            annotation = {}
+        region_valid = _analysis_region_valid(annotation)
+        restrict = resolved_restrict_to_analysis_region(settings, region_valid=region_valid)
+        tracks = document if document is not None else load_manual_tracks(root, sample_id)
+    except (
+        ManualMeasurementSettingsError,
+        ManualTrackDraftCorruptError,
+        ManualTrackPersistenceError,
+        ScientificAnnotationError,
+        OSError,
+        TypeError,
+        ValueError,
+        KeyError,
+    ) as exc:
+        return ManualMeasurementSetup(
+            False,
+            str(exc) or "Manual measurement metadata is unreadable.",
+            ManualMeasurementSettings(),
+            False,
+            False,
+        )
     if tracks is None or not _has_confirmed_geometry(tracks):
         return ManualMeasurementSetup(False, REASON_TRACKS, settings, region_valid, restrict)
     if not settings.has_explicit_spacing:
@@ -104,15 +142,19 @@ def evaluate_manual_measurement_setup(
             reason = REASON_SPACING_UNIT
         return ManualMeasurementSetup(False, reason, settings, region_valid, restrict)
     if settings.spacing_unit == SPACING_UNIT_UM:
-        calibration = calibration_from_annotation(annotation)
-        if calibration.microns_per_pixel <= 0.0:
+        if _explicit_microns_per_pixel(annotation) is None:
             return ManualMeasurementSetup(
                 False, REASON_CALIBRATION, settings, region_valid, restrict
             )
-    nucleus = nucleus_reference_from_annotation(annotation)
+    try:
+        nucleus = nucleus_reference_from_annotation(annotation)
+        cutoff = cutoff_boundary_from_annotation(annotation)
+    except (ScientificAnnotationError, TypeError, ValueError, KeyError):
+        return ManualMeasurementSetup(
+            False, "Manual measurement metadata is unreadable.", settings, region_valid, restrict
+        )
     if nucleus is None:
         return ManualMeasurementSetup(False, REASON_NUCLEUS, settings, region_valid, restrict)
-    cutoff = cutoff_boundary_from_annotation(annotation)
     if nucleus_pending_review or nucleus_requires_alignment_review(nucleus, cutoff):
         return ManualMeasurementSetup(
             False, REASON_NUCLEUS_REVIEW, settings, region_valid, restrict
@@ -143,11 +185,14 @@ def build_manual_measurement_run_inputs(
     if document is None:
         raise ManualMeasurementRunError(REASON_TRACKS)
     annotation = get_sample_annotation(root, sample_id) or {}
-    orientation, crop = annotation_from_legacy(annotation) if annotation else (
-        OrientationState(),
-        None,
-    )
-    nucleus = nucleus_reference_from_annotation(annotation)
+    try:
+        orientation, crop = annotation_from_legacy(annotation) if annotation else (
+            OrientationState(),
+            None,
+        )
+        nucleus = nucleus_reference_from_annotation(annotation)
+    except (ScientificAnnotationError, TypeError, ValueError, KeyError) as exc:
+        raise ManualMeasurementRunError("Manual measurement metadata is unreadable.") from exc
     if nucleus is None:
         raise ManualMeasurementRunError(REASON_NUCLEUS)
     nucleus_raw = oriented_point_to_raw(
@@ -160,18 +205,14 @@ def build_manual_measurement_run_inputs(
     settings = setup.settings
     microns = None
     if settings.spacing_unit == SPACING_UNIT_UM:
-        microns = float(calibration_from_annotation(annotation).microns_per_pixel)
+        microns = _explicit_microns_per_pixel(annotation)
+        if microns is None:
+            raise ManualMeasurementRunError(REASON_CALIBRATION)
     mask = None
     if setup.restrict_to_analysis_region:
         if crop is None:
             raise ManualMeasurementRunError(REASON_REGION)
-        mask = raw_mask_from_oriented_analysis_region(
-            raw_width=raw_width,
-            raw_height=raw_height,
-            orientation=orientation,
-            crop=crop,
-            annotation=annotation,
-        )
+        mask = crop_mask_from_analysis_region(crop=crop, annotation=annotation)
     resolved = Path(source_path).resolve()
     return ManualMeasurementRunInputs(
         sample_id=str(sample_id),
@@ -225,7 +266,7 @@ def measure_manual_sample(
     kwargs: dict = {
         "source_frame_count": run_inputs.source_frame_count,
         "nucleus_xy_raw": run_inputs.nucleus_xy_raw,
-        "valid_mask": run_inputs.valid_mask,
+        "valid_mask": None,
     }
     if run_inputs.spacing_unit == SPACING_UNIT_PX:
         kwargs["spacing_px"] = run_inputs.spacing_value
@@ -234,41 +275,171 @@ def measure_manual_sample(
         kwargs["microns_per_pixel"] = run_inputs.microns_per_pixel
     else:
         raise ManualMeasurementRunError(REASON_SPACING_UNIT)
-    return measure_manual_video(document, **kwargs)
+    result = measure_manual_video(document, **kwargs)
+    if run_inputs.valid_mask is None:
+        return result
+    if run_inputs.crop is None:
+        raise ManualMeasurementRunError(REASON_REGION)
+    return apply_oriented_crop_mask(result, run_inputs)
 
 
-def raw_mask_from_oriented_analysis_region(
+def crop_mask_from_analysis_region(*, crop: RectROI, annotation: dict) -> np.ndarray:
+    """Keep the oriented crop-local scientific mask. Do not rebuild a raw mask."""
+    return valid_mask_crop_local(
+        crop,
+        cell_region=cell_region_from_annotation(annotation),
+        cutoff=cutoff_boundary_from_annotation(annotation),
+    )
+
+
+def sample_in_oriented_crop_mask(
+    x_raw: float,
+    y_raw: float,
     *,
     raw_width: int,
     raw_height: int,
     orientation: OrientationState,
     crop: RectROI,
-    annotation: dict,
-) -> np.ndarray:
-    """Build a raw-space mask by testing each raw pixel center in oriented space."""
-    crop_mask = valid_mask_crop_local(
-        crop,
-        cell_region=cell_region_from_annotation(annotation),
-        cutoff=cutoff_boundary_from_annotation(annotation),
+    crop_mask: np.ndarray,
+) -> tuple[bool, str]:
+    """Test one exact raw sample after a single oriented nearest-pixel lookup."""
+    oriented_x, oriented_y = raw_point_to_oriented(
+        float(x_raw),
+        float(y_raw),
+        raw_width=raw_width,
+        raw_height=raw_height,
+        state=orientation,
     )
-    raw_mask = np.zeros((int(raw_height), int(raw_width)), dtype=bool)
-    crop_h, crop_w = crop_mask.shape
-    for raw_y in range(int(raw_height)):
-        for raw_x in range(int(raw_width)):
-            oriented_x, oriented_y = raw_point_to_oriented(
-                float(raw_x),
-                float(raw_y),
-                raw_width=raw_width,
-                raw_height=raw_height,
-                state=orientation,
+    local_x = float(oriented_x) - float(crop.x)
+    local_y = float(oriented_y) - float(crop.y)
+    ix = nearest_pixel_center(local_x)
+    iy = nearest_pixel_center(local_y)
+    height, width = crop_mask.shape
+    if ix < 0 or iy < 0 or ix >= width or iy >= height:
+        return False, REASON_MASK_CENTER_OUTSIDE
+    if not bool(crop_mask[iy, ix]):
+        return False, REASON_MASKED
+    return True, ""
+
+
+def apply_oriented_crop_mask(
+    result: ManualVideoMeasurementResult,
+    run_inputs: ManualMeasurementRunInputs,
+) -> ManualVideoMeasurementResult:
+    """Re-evaluate VO-3 samples against the crop mask without changing VO-3 math."""
+    crop = run_inputs.crop
+    crop_mask = run_inputs.valid_mask
+    if crop is None or crop_mask is None:
+        return result
+    rewritten: list[ManualFilamentFrameResult] = []
+    for item in result.filament_frames:
+        locals_ = []
+        accepted: list[float] = []
+        for sample in item.locals:
+            allowed, reason = sample_in_oriented_crop_mask(
+                sample.x_px,
+                sample.y_px,
+                raw_width=run_inputs.raw_width,
+                raw_height=run_inputs.raw_height,
+                orientation=run_inputs.orientation,
+                crop=crop,
+                crop_mask=crop_mask,
             )
-            ox = nearest_pixel_center(oriented_x)
-            oy = nearest_pixel_center(oriented_y)
-            local_x = ox - int(crop.x)
-            local_y = oy - int(crop.y)
-            if 0 <= local_x < crop_w and 0 <= local_y < crop_h:
-                raw_mask[raw_y, raw_x] = bool(crop_mask[local_y, local_x])
-    return raw_mask
+            if not allowed:
+                locals_.append(
+                    replace(
+                        sample,
+                        included=False,
+                        exclusion_reason=reason,
+                        angle_relative_nucleus_deg=None,
+                    )
+                )
+                continue
+            locals_.append(sample)
+            if sample.included and sample.angle_relative_nucleus_deg is not None:
+                accepted.append(sample.angle_relative_nucleus_deg)
+        accepted_angles = tuple(accepted)
+        median = float(np.median(accepted_angles)) if accepted_angles else None
+        rewritten.append(
+            replace(
+                item,
+                locals=tuple(locals_),
+                accepted_angles_deg=accepted_angles,
+                median_angle_relative_nucleus_deg=median,
+                exclusion_reason="" if accepted_angles else REASON_NO_VALID_SAMPLES,
+                measured=item.measured,
+            )
+        )
+    frames = tuple(rewritten)
+    frame_summaries, track_summaries, video = summarize_manual_measurements(
+        frames,
+        track_ids=result.selected_track_ids,
+        frame_indices=tuple(range(result.frame_start, result.frame_end + 1)),
+    )
+    return replace(
+        result,
+        filament_frames=frames,
+        frames=frame_summaries,
+        tracks=track_summaries,
+        video=video,
+    )
+
+
+def cheap_video_geometry(path: Path) -> tuple[int, int, int] | None:
+    """Read container size and frame count without decoding frames."""
+    capture = cv2.VideoCapture(str(path))
+    try:
+        if not capture.isOpened():
+            return None
+        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    finally:
+        capture.release()
+    if width <= 0 or height <= 0:
+        return None
+    return width, height, count
+
+
+def build_manual_measurement_freshness_inputs(
+    root: Path,
+    sample_id: str,
+    *,
+    source_path: Path,
+    nucleus_pending_review: bool = False,
+    fallback_frame_count: int | None = None,
+) -> ManualMeasurementRunInputs | None:
+    """Build freshness inputs from metadata and container properties only."""
+    geometry = cheap_video_geometry(source_path)
+    document = None
+    try:
+        document = load_manual_tracks(root, sample_id)
+    except (ManualTrackDraftCorruptError, ManualTrackPersistenceError):
+        return None
+    if geometry is None and document is None:
+        return None
+    if geometry is not None:
+        raw_width, raw_height, frame_count = geometry
+    else:
+        assert document is not None
+        raw_width, raw_height = int(document.raw_width), int(document.raw_height)
+        frame_count = 0
+    if frame_count <= 0:
+        if fallback_frame_count is None or int(fallback_frame_count) <= 0:
+            return None
+        frame_count = int(fallback_frame_count)
+    try:
+        return build_manual_measurement_run_inputs(
+            root,
+            sample_id,
+            source_path=source_path,
+            source_frame_count=frame_count,
+            raw_width=raw_width,
+            raw_height=raw_height,
+            nucleus_pending_review=nucleus_pending_review,
+        )
+    except ManualMeasurementRunError:
+        return None
 
 
 def manual_geometry_fingerprint(document: ManualTrackDocument) -> tuple:
@@ -300,12 +471,28 @@ def manual_geometry_fingerprint(document: ManualTrackDocument) -> tuple:
 def _analysis_region_valid(annotation: dict) -> bool:
     if not annotation:
         return False
-    _orientation, crop = annotation_from_legacy(annotation)
-    if crop is None or crop.width <= 0 or crop.height <= 0:
+    try:
+        _orientation, crop = annotation_from_legacy(annotation)
+        if crop is None or crop.width <= 0 or crop.height <= 0:
+            return False
+        region = cell_region_from_annotation(annotation)
+        cutoff = cutoff_boundary_from_annotation(annotation)
+    except (ScientificAnnotationError, TypeError, ValueError, KeyError):
         return False
-    region = cell_region_from_annotation(annotation)
-    cutoff = cutoff_boundary_from_annotation(annotation)
     return region is not None and cutoff is not None
+
+
+def _explicit_microns_per_pixel(annotation: dict) -> float | None:
+    payload = annotation.get(ANNOTATION_FIELD_SCIENTIFIC_CALIBRATION)
+    loaded = SampleScientificCalibration.from_dict(
+        payload if isinstance(payload, dict) else None
+    )
+    if loaded is None:
+        return None
+    microns = float(loaded.microns_per_pixel)
+    if not math.isfinite(microns) or microns <= 0.0:
+        return None
+    return microns
 
 
 def _has_confirmed_geometry(document: ManualTrackDocument) -> bool:

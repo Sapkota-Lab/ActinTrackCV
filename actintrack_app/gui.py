@@ -286,7 +286,7 @@ from actintrack_app.manual_measurement_freshness import (
     evaluate_manual_measurement_freshness,
 )
 from actintrack_app.manual_measurement_run import (
-    ManualMeasurementRunError,
+    build_manual_measurement_freshness_inputs,
     build_manual_measurement_run_inputs,
     compute_and_persist_manual_measurements,
     evaluate_manual_measurement_setup,
@@ -294,8 +294,12 @@ from actintrack_app.manual_measurement_run import (
 from actintrack_app.manual_measurement_settings import (
     preserve_manual_measurement_settings,
 )
+from actintrack_app.manual_measurement_persistence import (
+    ManualMeasurementDraftCorruptError,
+    ManualMeasurementPersistenceError,
+    load_manual_measurement_snapshot,
+)
 from actintrack_app.manual_trace_decode import VerifiedVideoFrames
-from actintrack_app.manual_track_persistence import load_manual_tracks
 from actintrack_app.metrics_compute import (
     compute_and_persist_video_structural_orientation,
     dispatch_metrics_compute,
@@ -2925,20 +2929,20 @@ class MainWindow(QMainWindow):
                 None,
                 setup_reason=setup.reason,
             )
-        reader = VerifiedVideoFrames(path)
+        snapshot = None
         try:
-            raw_width, raw_height = reader.raw_size
-            inputs = build_manual_measurement_run_inputs(
-                project_root,
-                sample_id,
-                source_path=path,
-                source_frame_count=reader.frame_count,
-                raw_width=raw_width,
-                raw_height=raw_height,
-                nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
-            )
-        finally:
-            reader.close()
+            snapshot = load_manual_measurement_snapshot(project_root, sample_id)
+        except (ManualMeasurementDraftCorruptError, ManualMeasurementPersistenceError):
+            snapshot = None
+        inputs = build_manual_measurement_freshness_inputs(
+            project_root,
+            sample_id,
+            source_path=path,
+            nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+            fallback_frame_count=(
+                None if snapshot is None else snapshot.run_inputs.source_frame_count
+            ),
+        )
         return evaluate_manual_measurement_freshness(project_root, sample_id, inputs)
 
     def _compute_metrics_for_sample(self, sample_id: str) -> str:
@@ -2958,13 +2962,15 @@ class MainWindow(QMainWindow):
             return "unavailable"
         media_type = self._sample_media_type_for_id(sample_id)
         orientation, roi = self._saved_orientation_roi_for_sample(sample_id)
-        manual_tracks_present = False
+        manual_setup = None
         if media_type is SampleMediaType.VIDEO and self._project_root is not None:
-            try:
-                manual_tracks_present = load_manual_tracks(self._project_root, sample_id) is not None
-            except Exception:
-                manual_tracks_present = False
-        if (roi is None or orientation is None) and not manual_tracks_present:
+            manual_setup = evaluate_manual_measurement_setup(
+                self._project_root,
+                sample_id,
+                nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+            )
+        manual_ready = bool(manual_setup is not None and manual_setup.eligible)
+        if (roi is None or orientation is None) and not manual_ready:
             return "unavailable"
         if orientation is None:
             orientation = OrientationState()
@@ -2975,19 +2981,7 @@ class MainWindow(QMainWindow):
         video_eligibility = None
         if media_type is SampleMediaType.VIDEO:
             video_eligibility = self._video_eligibility_for_sample(sample_id)
-            manual_setup = None
-            if self._project_root is not None:
-                try:
-                    manual_setup = evaluate_manual_measurement_setup(
-                        self._project_root,
-                        sample_id,
-                        nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
-                    )
-                except Exception:
-                    manual_setup = None
-            if not video_eligibility.any_eligible and not (
-                manual_tracks_present or (manual_setup is not None and manual_setup.eligible)
-            ):
+            if not video_eligibility.any_eligible and not manual_ready:
                 return "unavailable"
             if video_eligibility.motion_eligible:
                 cal = self._scientific_calibration_for_sample(sample_id)
@@ -2996,7 +2990,7 @@ class MainWindow(QMainWindow):
                     confirmed=True,
                 )
                 if not video_timing.is_calibrated_analysis_ready:
-                    if not video_eligibility.structural_eligible and not manual_tracks_present:
+                    if not video_eligibility.structural_eligible and not manual_ready:
                         return "unavailable"
                 else:
                     self.__dict__["_timing"] = video_timing
@@ -3004,7 +2998,7 @@ class MainWindow(QMainWindow):
                         params = self._tracking_params_for_sample(sample_id)
                         of_settings = self._optical_flow_settings_for_sample(sample_id)
                     except ValueError:
-                        if not video_eligibility.structural_eligible and not manual_tracks_present:
+                        if not video_eligibility.structural_eligible and not manual_ready:
                             self.__dict__["_timing"] = previous_timing
                             self._metric_error_by_sample[sample_id] = True
                             return "error"
@@ -3028,7 +3022,7 @@ class MainWindow(QMainWindow):
             and video_eligibility is not None
             and video_eligibility.structural_eligible
         )
-        run_manual = media_type is SampleMediaType.VIDEO and manual_tracks_present
+        run_manual = media_type is SampleMediaType.VIDEO and manual_ready
 
         self._metrics_inflight.add(sample_id)
         self._update_metric_freshness_label()
@@ -3198,7 +3192,7 @@ class MainWindow(QMainWindow):
                         method_errors["manual"] = (
                             "Manual measurements unavailable: no accepted local samples."
                         )
-                except (ManualMeasurementRunError, Exception) as exc:
+                except Exception as exc:
                     had_error = True
                     method_errors["manual"] = str(exc)
         finally:
@@ -3247,10 +3241,12 @@ class MainWindow(QMainWindow):
         manual_ready = False
         project_root = self.__dict__.get("_project_root")
         if self._sample_media_type_for_id(sid) is SampleMediaType.VIDEO and project_root:
-            try:
-                manual_ready = load_manual_tracks(project_root, sid) is not None
-            except Exception:
-                manual_ready = False
+            setup = evaluate_manual_measurement_setup(
+                project_root,
+                sid,
+                nucleus_pending_review=self._sample_nucleus_pending_review(sid),
+            )
+            manual_ready = bool(setup.eligible)
         if not self._sample_has_valid_data_and_roi(sid) and not manual_ready:
             media = self._sample_media_type_for_id(sid)
             if media is SampleMediaType.IMAGE:

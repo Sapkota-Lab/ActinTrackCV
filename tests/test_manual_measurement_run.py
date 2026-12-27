@@ -24,9 +24,11 @@ from actintrack_app.manual_measurement_freshness import (
 )
 from actintrack_app.manual_measurement_persistence import load_manual_measurement_snapshot
 from actintrack_app.manual_measurement_run import (
+    build_manual_measurement_freshness_inputs,
     build_manual_measurement_run_inputs,
+    crop_mask_from_analysis_region,
     evaluate_manual_measurement_setup,
-    raw_mask_from_oriented_analysis_region,
+    sample_in_oriented_crop_mask,
 )
 from actintrack_app.manual_measurement_settings import (
     SPACING_UNIT_PX,
@@ -242,14 +244,34 @@ class ManualMeasurementRunMetricsTests(unittest.TestCase):
         self.assertNotEqual(inputs.nucleus_xy_raw, (nucleus.x, nucleus.y))
         mask = inputs.valid_mask
         assert mask is not None
+        self.assertEqual(mask.shape, (32, 48))
         raw_inside = oriented_point_to_raw(
             20.0, 20.0, raw_width=RAW_W, raw_height=RAW_H, state=orientation
         )
         raw_outside = oriented_point_to_raw(
             2.0, 2.0, raw_width=RAW_W, raw_height=RAW_H, state=orientation
         )
-        self.assertTrue(mask[int(round(raw_inside[1])), int(round(raw_inside[0]))])
-        self.assertFalse(mask[int(round(raw_outside[1])), int(round(raw_outside[0]))])
+        crop = RectROI(8, 8, 48, 32)
+        inside, _reason = sample_in_oriented_crop_mask(
+            raw_inside[0],
+            raw_inside[1],
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+            orientation=orientation,
+            crop=crop,
+            crop_mask=mask,
+        )
+        outside, _reason = sample_in_oriented_crop_mask(
+            raw_outside[0],
+            raw_outside[1],
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+            orientation=orientation,
+            crop=crop,
+            crop_mask=mask,
+        )
+        self.assertTrue(inside)
+        self.assertFalse(outside)
         oriented_back = raw_point_to_oriented(
             raw_inside[0],
             raw_inside[1],
@@ -439,13 +461,138 @@ class ManualMeasurementRunMetricsTests(unittest.TestCase):
             "cell_region": CellRegion.from_rect(crop).to_dict(),
             "cutoff_boundary": CutoffBoundary(y=20.0).to_dict(),
         }
-        mask = raw_mask_from_oriented_analysis_region(
+        mask = crop_mask_from_analysis_region(crop=crop, annotation=annotation)
+        self.assertEqual(mask.shape, (16, 16))
+        inside, _reason = sample_in_oriented_crop_mask(
+            12.0,
+            12.0,
             raw_width=RAW_W,
             raw_height=RAW_H,
             orientation=OrientationState(),
             crop=crop,
-            annotation=annotation,
+            crop_mask=mask,
         )
-        self.assertTrue(mask[12, 12])
-        self.assertFalse(mask[2, 2])
-        self.assertFalse(mask[22, 12])
+        outside_crop, _reason = sample_in_oriented_crop_mask(
+            2.0,
+            2.0,
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+            orientation=OrientationState(),
+            crop=crop,
+            crop_mask=mask,
+        )
+        below_cutoff, _reason = sample_in_oriented_crop_mask(
+            12.0,
+            22.0,
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+            orientation=OrientationState(),
+            crop=crop,
+            crop_mask=mask,
+        )
+        self.assertTrue(inside)
+        self.assertFalse(outside_crop)
+        self.assertFalse(below_cutoff)
+
+    def test_non_right_angle_uses_one_oriented_nearest_pixel_test(self) -> None:
+        orientation = OrientationState(rotation_angle_degrees=45.0)
+        crop = RectROI(0, 0, 79, 79)
+        mask = np.zeros((79, 79), dtype=bool)
+        mask[45, 3] = True
+        allowed, _reason = sample_in_oriented_crop_mask(
+            2.6,
+            2.0,
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+            orientation=orientation,
+            crop=crop,
+            crop_mask=mask,
+        )
+        rejected, _reason = sample_in_oriented_crop_mask(
+            2.6,
+            2.0,
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+            orientation=orientation,
+            crop=crop,
+            crop_mask=np.zeros((79, 79), dtype=bool),
+        )
+        self.assertTrue(allowed)
+        self.assertFalse(rejected)
+        rounded_raw = sample_in_oriented_crop_mask(
+            3.0,
+            2.0,
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+            orientation=orientation,
+            crop=crop,
+            crop_mask=mask,
+        )
+        self.assertFalse(rounded_raw[0])
+
+    def test_um_spacing_requires_explicit_finite_calibration(self) -> None:
+        root, sample_id, _stored = self._workspace()
+        save_manual_measurement_settings(
+            root,
+            sample_id,
+            ManualMeasurementSettings(2.5, SPACING_UNIT_UM, False),
+        )
+        setup = evaluate_manual_measurement_setup(root, sample_id)
+        self.assertFalse(setup.eligible)
+        self.assertIn("calibration", setup.reason.lower())
+
+    def test_malformed_annotation_does_not_crash_setup(self) -> None:
+        root, sample_id, _stored = self._workspace()
+        annotation = get_sample_annotation(root, sample_id)
+        assert annotation is not None
+        annotation["nucleus_reference"] = {"x": "bad"}
+        save_sample_crop_annotation(root / METADATA_DIR / CROP_METADATA_JSON, sample_id, annotation)
+        setup = evaluate_manual_measurement_setup(root, sample_id)
+        self.assertFalse(setup.eligible)
+        self.assertTrue(setup.reason)
+
+    def test_unconfirmed_track_file_does_not_bypass_or_fail_other_metrics(self) -> None:
+        root, sample_id, stored = self._workspace()
+        document = load_manual_tracks(root, sample_id)
+        assert document is not None
+        document.tracks[0].decisions.clear()
+        save_manual_tracks(root, document)
+        save_manual_measurement_settings(
+            root,
+            sample_id,
+            ManualMeasurementSettings(5.0, SPACING_UNIT_PX, True),
+        )
+        setup = evaluate_manual_measurement_setup(root, sample_id)
+        self.assertFalse(setup.eligible)
+        window = self._open(root)
+        try:
+            status = window.run_metrics_for_sample_id(sample_id)
+            self.assertEqual(status, "analyzed")
+            self.assertIsNone(load_manual_measurement_snapshot(root, sample_id))
+            structural = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(structural)
+        finally:
+            window.close()
+        _ = stored
+
+    def test_freshness_refresh_does_not_decode_every_frame(self) -> None:
+        root, sample_id, stored = self._workspace()
+        save_manual_measurement_settings(
+            root,
+            sample_id,
+            ManualMeasurementSettings(5.0, SPACING_UNIT_PX, True),
+        )
+        with patch(
+            "actintrack_app.manual_trace_decode.VerifiedVideoFrames",
+            side_effect=AssertionError("routine refresh decoded the video"),
+        ):
+            inputs = build_manual_measurement_freshness_inputs(
+                root,
+                sample_id,
+                source_path=stored,
+            )
+        self.assertIsNotNone(inputs)
+        assert inputs is not None
+        self.assertEqual(inputs.source_frame_count, 3)
+        self.assertIsNotNone(inputs.valid_mask)
+        self.assertEqual(inputs.valid_mask.shape, (32, 48))

@@ -61,7 +61,7 @@ from actintrack_app.manual_measurement_freshness import (
     evaluate_manual_measurement_freshness,
 )
 from actintrack_app.manual_measurement_run import (
-    build_manual_measurement_run_inputs,
+    build_manual_measurement_freshness_inputs,
     evaluate_manual_measurement_setup,
 )
 from actintrack_app.manual_measurement_settings import (
@@ -947,7 +947,7 @@ class TraceFilamentsDialog(QDialog):
             save_manual_measurement_settings(
                 self.session.root, self.session.sample_id, settings
             )
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             self.lbl_measurement.setText(str(exc))
             return
         self._update_measurement_status()
@@ -961,21 +961,15 @@ class TraceFilamentsDialog(QDialog):
         if not setup.eligible:
             self.lbl_measurement.setText(setup.reason or "Manual measurement setup is incomplete.")
             return
-        try:
-            inputs = build_manual_measurement_run_inputs(
-                self.session.root,
-                self.session.sample_id,
-                source_path=Path(self.session.source_path),
-                source_frame_count=self.session.frame_count,
-                raw_width=self.session.raw_width,
-                raw_height=self.session.raw_height,
-            )
-            freshness = evaluate_manual_measurement_freshness(
-                self.session.root, self.session.sample_id, inputs
-            )
-        except Exception as exc:
-            self.lbl_measurement.setText(str(exc))
-            return
+        inputs = build_manual_measurement_freshness_inputs(
+            self.session.root,
+            self.session.sample_id,
+            source_path=Path(self.session.source_path),
+            fallback_frame_count=self.session.frame_count,
+        )
+        freshness = evaluate_manual_measurement_freshness(
+            self.session.root, self.session.sample_id, inputs
+        )
         if freshness.freshness == FRESHNESS_STALE:
             self.lbl_measurement.setText("Manual measurements are stale.")
             return
