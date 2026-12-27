@@ -240,6 +240,7 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
         ):
             window = MainWindow()
         window._project_root = root
+        window.resize(1280, 800)
         window.show()
         QApplication.processEvents()
         self._warning_patch = patch(
@@ -276,8 +277,11 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
             self.assertEqual(window.combo_manual_metric_filament.itemData(0), ALL_FILAMENTS_ID)
             self.assertEqual(window.combo_manual_metric_filament.itemData(1), "trk_a")
             self.assertIn("Image", window.lbl_manual_metric_scope.text())
-            self.assertRegex(window.lbl_manual_metric_median.text(), r"Median \d+\.\d{3}°")
-            self.assertIn("#ff0000", window.lbl_manual_metric_color.text())
+            self.assertRegex(window.lbl_manual_metric_median.text(), r"Pooled median \d+\.\d{3}°")
+            self.assertRegex(window.lbl_manual_metric_count.text(), r"Accepted samples? \d+")
+            self.assertFalse(hasattr(window, "lbl_manual_metric_color"))
+            self.assertTrue(window.combo_manual_metric_filament.itemIcon(0).isNull())
+            self.assertFalse(window.combo_manual_metric_filament.itemIcon(1).isNull())
             session = window._metric_analysis_session
             self.assertIsNotNone(session)
             assert session is not None
@@ -309,9 +313,10 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
                 session.preview_source_frame_indices, 1
             )
             self.assertEqual(source, 1)
-            self.assertIn("source index 1", window.lbl_manual_metric_scope.text())
+            self.assertEqual(window.lbl_manual_metric_scope.text(), "Frame 2 of 3")
+            self.assertEqual(window.lbl_sample_frame.text(), "Frame 2 of 3")
             self.assertTrue(window.lbl_manual_metric_reason.text())
-            self.assertEqual(window.lbl_manual_metric_median.text(), "Median —")
+            self.assertEqual(window.lbl_manual_metric_median.text(), "Pooled median —")
         finally:
             window.close()
 
@@ -329,7 +334,7 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
             )
             QApplication.processEvents()
             self.assertEqual(window._cropped_metric_mode, INSPECTION_MODE_MANUAL_ORIENTATION)
-            self.assertRegex(window.lbl_manual_metric_median.text(), r"Median \d+\.\d{3}°")
+            self.assertRegex(window.lbl_manual_metric_median.text(), r"Pooled median \d+\.\d{3}°")
             window.combo_metric_mode.setCurrentIndex(
                 window.combo_metric_mode.findData("orientation")
             )
@@ -544,9 +549,16 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
             combo = window.combo_manual_metric_filament
             self.assertEqual(combo.itemData(1), "trk_a")
             self.assertEqual(combo.itemData(2), "trk_b")
+            self.assertTrue(combo.itemIcon(0).isNull())
+            self.assertFalse(combo.itemIcon(1).isNull())
+            self.assertFalse(combo.itemIcon(2).isNull())
+            combo.setCurrentIndex(0)
+            QApplication.processEvents()
+            self.assertRegex(window.lbl_manual_metric_median.text(), r"Pooled median \d+\.\d{3}°")
             combo.setCurrentIndex(2)
             QApplication.processEvents()
-            self.assertIn("#00ff00", window.lbl_manual_metric_color.text())
+            self.assertRegex(window.lbl_manual_metric_median.text(), r"^Median \d+\.\d{3}°$")
+            self.assertRegex(window.lbl_manual_metric_count.text(), r"Accepted samples? \d+")
             session = window._metric_analysis_session
             assert session is not None
             view = frame_view_for_selection(
@@ -556,5 +568,106 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
             )
             self.assertTrue(view.samples)
             self.assertTrue(all(sample.track_id == "trk_b" for sample in view.samples))
+        finally:
+            window.close()
+
+    def _assert_readouts_visible_and_unclipped(self, window: MainWindow) -> None:
+        page = window._manual_orientation_settings_page
+        widgets = (
+            window.combo_metric_mode,
+            window.combo_manual_metric_filament,
+            window.lbl_manual_metric_scope,
+            window.lbl_manual_metric_median,
+            window.lbl_manual_metric_count,
+        )
+        for widget in widgets:
+            self.assertTrue(widget.isVisible(), widget.objectName() or widget.__class__.__name__)
+            host = page if widget is not window.combo_metric_mode else window._metric_settings_host
+            top_left = widget.mapTo(host, widget.rect().topLeft())
+            bottom_right = widget.mapTo(host, widget.rect().bottomRight())
+            self.assertGreaterEqual(top_left.x(), 0)
+            self.assertGreaterEqual(top_left.y(), 0)
+            self.assertLessEqual(bottom_right.x(), host.width())
+            self.assertLessEqual(bottom_right.y(), host.height() + 1)
+            if hasattr(widget, "text") and widget.text() and widget.width() > 0:
+                needed = widget.heightForWidth(widget.width()) if widget.wordWrap() else 0
+                if needed > 0:
+                    self.assertGreaterEqual(widget.height() + 1, needed, widget.text())
+
+    def test_shown_image_window_keeps_mode_selector_and_readouts_visible(self) -> None:
+        root, sample_id, _stored = self._workspace(video=False, two_tracks=True)
+        window = self._open(root)
+        try:
+            self._activate(window, sample_id)
+            self._run_manual(window, sample_id)
+            self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+            self.assertTrue(window.isVisible())
+            self.assertTrue(window.combo_metric_mode.isVisible())
+            self.assertTrue(window.combo_metric_mode.isEnabled())
+            self.assertGreaterEqual(window.combo_metric_mode.count(), 2)
+            window.combo_metric_mode.setCurrentIndex(
+                window.combo_metric_mode.findData(INSPECTION_MODE_MANUAL_ORIENTATION)
+            )
+            QApplication.processEvents()
+            self.assertEqual(window._cropped_metric_mode, INSPECTION_MODE_MANUAL_ORIENTATION)
+            self.assertTrue(window._metric_settings_stack.isVisible())
+            self._assert_readouts_visible_and_unclipped(window)
+            window.combo_metric_mode.setCurrentIndex(
+                window.combo_metric_mode.findData("orientation")
+            )
+            QApplication.processEvents()
+            self.assertEqual(window._cropped_metric_mode, "orientation")
+            self.assertTrue(window.combo_metric_mode.isVisible())
+        finally:
+            window.close()
+
+    def test_shown_video_window_keeps_manual_readouts_visible(self) -> None:
+        root, sample_id, _stored = self._workspace(video=True, two_tracks=True)
+        window = self._open(root)
+        try:
+            self._activate(window, sample_id)
+            self._run_manual(window, sample_id)
+            self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+            window.combo_metric_mode.setCurrentIndex(
+                window.combo_metric_mode.findData(INSPECTION_MODE_MANUAL_ORIENTATION)
+            )
+            QApplication.processEvents()
+            self.assertTrue(window.isVisible())
+            self.assertEqual(window.lbl_manual_metric_scope.text(), "Frame 1 of 3")
+            self._assert_readouts_visible_and_unclipped(window)
+        finally:
+            window.close()
+
+    def test_manual_mode_does_not_borrow_automatic_nucleus_or_overlay(self) -> None:
+        root, sample_id, _stored = self._workspace(video=False)
+        window = self._open(root)
+        try:
+            self._activate(window, sample_id)
+            self._run_manual(window, sample_id)
+            self.assertTrue(draft_structural_orientation_path(root, sample_id).is_file())
+            self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+            window.combo_metric_mode.setCurrentIndex(
+                window.combo_metric_mode.findData(INSPECTION_MODE_MANUAL_ORIENTATION)
+            )
+            QApplication.processEvents()
+            session = window._metric_analysis_session
+            self.assertIsNotNone(session)
+            assert session is not None
+            cache = session.manual_metric_cache
+            self.assertIsNotNone(cache)
+            assert cache is not None
+            cache.is_current = False
+            cache.nucleus_xy = None
+            session.manual_metric_cache = cache
+            session.nucleus_xy_crop = (3.0, 4.0)
+            window._metric_analysis_orientation = type(
+                "Auto",
+                (),
+                {"has_valid_result": True, "nucleus_reference_xy_px": (3.0, 4.0)},
+            )()
+            window._show_cropped_preview_frame(0)
+            rebound = window._bind_metric_analysis_inspection(window._cropped_preview)
+            self.assertIsNone(rebound.nucleus_xy_crop)
+            self.assertIsNone(rebound.cutoff_y_crop)
         finally:
             window.close()

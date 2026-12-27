@@ -20,7 +20,7 @@ from typing import Any, Optional, Sequence
 import numpy as np
 import pandas as pd
 from PyQt6.QtCore import QItemSelectionModel, Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QIcon
+from PyQt6.QtGui import QBrush, QColor, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
@@ -398,6 +398,7 @@ from actintrack_app.manual_metric_analysis import (
     cropped_preview_from_manual_cache,
     frame_view_for_selection,
     load_manual_metric_inspection_cache,
+    manual_metric_scope_label,
     preview_slot_for_source_index,
 )
 from actintrack_app.manual_metric_analysis_render import render_manual_metric_overlay
@@ -450,6 +451,12 @@ from actintrack_app.paths import (
 APP_ROOT = app_root()
 RESOURCE_ROOT = resource_root()
 DEFAULT_SOURCE_ROOT = default_source_root()
+
+
+def _manual_filament_swatch(color: str) -> QIcon:
+    pixmap = QPixmap(12, 12)
+    pixmap.fill(QColor(str(color or "#4fc3f7")))
+    return QIcon(pixmap)
 
 
 def _app_qicon() -> Optional[QIcon]:
@@ -2006,7 +2013,8 @@ class MainWindow(QMainWindow):
         """Bind inspection overlays to one persisted run. No science recompute."""
         sid = str(self.__dict__.get("_current_sample_id") or "")
         mask = getattr(analysis, "valid_mask", None)
-        if mask is None and sid:
+        mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
+        if mask is None and sid and mode != INSPECTION_MODE_MANUAL_ORIENTATION:
             check = (
                 self._validate_current_roi()
                 if hasattr(self, "_validate_current_roi")
@@ -2069,6 +2077,7 @@ class MainWindow(QMainWindow):
         if mode == INSPECTION_MODE_MANUAL_ORIENTATION and sid:
             if manual_cache is None:
                 manual_cache = self._load_manual_metric_inspection_cache(sid)
+            analysis.cutoff_y_crop_px = None
             if manual_cache is not None and manual_cache.is_current:
                 analysis._manual_metric_cache = manual_cache
                 mask = manual_cache.valid_mask
@@ -2076,8 +2085,14 @@ class MainWindow(QMainWindow):
                 analysis.nucleus_reference_xy_px = manual_cache.nucleus_xy
                 source_indices = manual_cache.source_frame_indices
                 analysis._manual_metric_source_frame_indices = source_indices
+            else:
+                mask = None
+                analysis.valid_mask = None
+                analysis.nucleus_reference_xy_px = None
+                source_indices = None
         if (
-            analysis.nucleus_reference_xy_px is None
+            mode != INSPECTION_MODE_MANUAL_ORIENTATION
+            and analysis.nucleus_reference_xy_px is None
             and orientation is not None
             and orientation.nucleus_reference_xy_px is not None
         ):
@@ -5337,7 +5352,7 @@ class MainWindow(QMainWindow):
         mask = None
         if session is not None:
             mask = session.valid_mask
-        if mask is None:
+        if mask is None and mode != INSPECTION_MODE_MANUAL_ORIENTATION:
             mask = self._metric_analysis_valid_mask()
         if mask is not None and mask.shape == frame.shape[:2]:
             frame = apply_scientific_domain_to_preview(frame, mask)
@@ -5405,7 +5420,11 @@ class MainWindow(QMainWindow):
             frame = render_manual_metric_overlay(frame, manual_view)
         nucleus_xy = None
         cutoff_y = None
-        if session is not None:
+        if mode == INSPECTION_MODE_MANUAL_ORIENTATION:
+            cache = getattr(session, "manual_metric_cache", None) if session else None
+            if cache is not None and cache.is_current:
+                nucleus_xy = cache.nucleus_xy
+        elif session is not None:
             nucleus_xy = session.nucleus_xy_crop
             cutoff_y = session.cutoff_y_crop
         else:
@@ -5454,7 +5473,13 @@ class MainWindow(QMainWindow):
                 getattr(session, "preview_source_frame_indices", None),
                 index,
             )
-        if source_index is not None:
+        if source_index is not None and mode == INSPECTION_MODE_MANUAL_ORIENTATION:
+            cache = getattr(session, "manual_metric_cache", None) if session else None
+            if cache is not None:
+                frame_text = manual_metric_scope_label(cache, source_index)
+            else:
+                frame_text = f"Frame {int(source_index) + 1}"
+        elif source_index is not None:
             frame_text = (
                 f"Frame {index + 1} / {count} "
                 f"(source index {source_index})"
@@ -5475,7 +5500,8 @@ class MainWindow(QMainWindow):
         if cache is not None and cache.is_current:
             for track_id in cache.track_ids:
                 name = cache.names_by_track.get(track_id) or track_id
-                combo.addItem(str(name), track_id)
+                color = cache.colors_by_track.get(track_id) or "#4fc3f7"
+                combo.addItem(_manual_filament_swatch(color), str(name), track_id)
             selected = str(getattr(cache, "selected_track_id", ALL_FILAMENTS_ID) or "")
             index = combo.findData(selected)
             combo.setCurrentIndex(index if index >= 0 else 0)
@@ -5497,28 +5523,23 @@ class MainWindow(QMainWindow):
             )
 
     def _update_manual_metric_readout(self, cache, view) -> None:
-        color_label = self.__dict__.get("lbl_manual_metric_color")
         scope_label = self.__dict__.get("lbl_manual_metric_scope")
         median_label = self.__dict__.get("lbl_manual_metric_median")
         count_label = self.__dict__.get("lbl_manual_metric_count")
         reason_label = self.__dict__.get("lbl_manual_metric_reason")
         selected = str(getattr(cache, "selected_track_id", ALL_FILAMENTS_ID) or "")
-        color = ""
-        if selected:
-            color = cache.colors_by_track.get(selected) or ""
-        elif view.samples:
-            color = view.samples[0].color
-        if color_label is not None:
-            color_label.setText(f"Color {color}" if color else "Color —")
+        median_name = "Pooled median" if not selected else "Median"
         if scope_label is not None:
             scope_label.setText(view.scope_label)
         if median_label is not None:
             if view.median_deg is None:
-                median_label.setText("Median —")
+                median_label.setText(f"{median_name} —")
             else:
-                median_label.setText(f"Median {view.median_deg:.3f}°")
+                median_label.setText(f"{median_name} {view.median_deg:.3f}°")
         if count_label is not None:
-            count_label.setText(f"Accepted {int(view.accepted_count)}")
+            count = int(view.accepted_count)
+            noun = "sample" if count == 1 else "samples"
+            count_label.setText(f"Accepted {noun} {count}")
         if reason_label is not None:
             reason_label.setText(view.empty_reason)
 

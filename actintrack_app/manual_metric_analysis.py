@@ -232,11 +232,7 @@ def frame_view_for_selection(
 ) -> ManualMetricFrameView:
     """Read one cached source frame. Does not reload the snapshot."""
     scope = "image" if cache.media_type is SampleMediaType.IMAGE else "frame"
-    scope_label = (
-        "Image"
-        if cache.media_type is SampleMediaType.IMAGE
-        else f"Frame source index {int(source_frame_index)}"
-    )
+    scope_label = manual_metric_scope_label(cache, int(source_frame_index))
     if not cache.is_current or cache.display is None or cache.snapshot is None:
         return ManualMetricFrameView(
             source_frame_index=int(source_frame_index),
@@ -359,6 +355,24 @@ def decode_manual_inspection_frames(
         if index not in frames and index not in failures:
             failures[index] = MISSING_FRAME_REASON.format(index=index)
     return frames, failures
+
+
+def manual_metric_scope_label(
+    cache: ManualMetricInspectionCache,
+    source_frame_index: int,
+) -> str:
+    """Human-facing image or 1-based source-frame label."""
+    if cache.media_type is SampleMediaType.IMAGE:
+        return "Image"
+    total = 0
+    if cache.run_inputs is not None:
+        total = int(cache.run_inputs.source_frame_count)
+    if total <= 0 and cache.source_frame_indices:
+        total = int(cache.source_frame_indices[-1]) + 1
+    display_frame = int(source_frame_index) + 1
+    if total > 0:
+        return f"Frame {display_frame} of {total}"
+    return f"Frame {display_frame}"
 
 
 def preview_slot_for_source_index(
