@@ -521,6 +521,9 @@ STATUS_COLORS = {
 }
 
 
+_METRIC_PREVIEW_REUSE_MAX_BYTES = 64 * 1024 * 1024
+
+
 def format_missing_roi_tooltip_for_samples(display_names: list[str]) -> str:
     """User-facing tooltip when selected Samples lack saved ROI/Region."""
     names = [str(name).strip() for name in display_names if str(name).strip()]
@@ -1712,9 +1715,10 @@ class MainWindow(QMainWindow):
         path = self._sample_file_path()
         if path is None or not path.exists():
             return None
+        source_identity = file_identity(path)
         reuse_key = (
             str(sample_id),
-            file_identity(path),
+            source_identity,
             (
                 self._orientation.rotation_angle_degrees,
                 self._orientation.flipped_180,
@@ -1727,8 +1731,8 @@ class MainWindow(QMainWindow):
                 check.roi_oriented.height,
             ),
         )
-        frame = self._metric_preview_reuse_get("image_orientation", reuse_key)
-        if frame is None:
+        reused = self._metric_preview_reuse_get("image_orientation", reuse_key)
+        if reused is None:
             try:
                 frame = load_cropped_frame_from_image(
                     path,
@@ -1737,9 +1741,16 @@ class MainWindow(QMainWindow):
                 )
             except Exception:
                 return None
-            self._metric_preview_reuse_put("image_orientation", reuse_key, frame.copy())
+            if file_identity(path) != source_identity:
+                return None
+            if self._preview_reuse_fits([frame]):
+                self._metric_preview_reuse_put(
+                    "image_orientation",
+                    reuse_key,
+                    {"frames": [frame.copy()]},
+                )
         else:
-            frame = frame.copy()
+            frame = reused["frames"][0].copy()
         analysis = cropped_preview_analysis_from_orientation_image(frame, draft)
         analysis.valid_mask = self._saved_scientific_valid_mask_for_sample(
             sample_id,
@@ -1808,9 +1819,10 @@ class MainWindow(QMainWindow):
             return None
         run_inputs = snapshot.run_inputs
         crop = run_inputs.effective_oriented_crop
+        source_identity = file_identity(path)
         reuse_key = (
             str(sample_id),
-            file_identity(path),
+            source_identity,
             snapshot.run_id,
             (
                 run_inputs.orientation.rotation_angle_degrees,
@@ -1834,14 +1846,21 @@ class MainWindow(QMainWindow):
             frames, source_indices = preview_frames_from_indexed_decode(decoded.frames)
             if not frames:
                 return None
-            self._metric_preview_reuse_put(
-                "video_orientation",
-                reuse_key,
-                ([frame.copy() for frame in frames], tuple(source_indices)),
-            )
+            complete = len(frames) == len(decoded.frames)
+            if file_identity(path) != source_identity:
+                return None
+            if complete and self._preview_reuse_fits(frames):
+                self._metric_preview_reuse_put(
+                    "video_orientation",
+                    reuse_key,
+                    {
+                        "frames": [frame.copy() for frame in frames],
+                        "source_indices": tuple(source_indices),
+                    },
+                )
         else:
-            frames, source_indices = reused
-            frames = [frame.copy() for frame in frames]
+            frames = [frame.copy() for frame in reused["frames"]]
+            source_indices = reused["source_indices"]
         if not frames:
             return None
         analysis = cropped_preview_analysis_from_video_structural_snapshot(
@@ -1876,18 +1895,20 @@ class MainWindow(QMainWindow):
         if path is None or not path.exists():
             return None
         pending = self._sample_nucleus_pending_review(sample_id)
+        source_identity = file_identity(path)
         try:
             freshness = self._manual_measurement_freshness_for_sample(sample_id)
         except Exception:
             freshness = None
         snapshot = None if freshness is None else freshness.snapshot
         reuse_key = None
+        media_type = self._metric_analysis_media_type(sample_id)
         if freshness is not None and freshness.is_current and snapshot is not None:
             run_inputs = snapshot.run_inputs
             crop = run_inputs.crop
             reuse_key = (
                 str(sample_id),
-                file_identity(path),
+                source_identity,
                 snapshot.run_id,
                 (
                     run_inputs.orientation.rotation_angle_degrees,
@@ -1901,19 +1922,52 @@ class MainWindow(QMainWindow):
             )
             reused = self._metric_preview_reuse_get("manual", reuse_key)
             if reused is not None:
-                return reused
+                try:
+                    return load_manual_metric_inspection_cache(
+                        root,
+                        sample_id,
+                        media_path=path,
+                        media_type=media_type,
+                        nucleus_pending_review=pending,
+                        decoded_frames={
+                            int(index): frame.copy()
+                            for index, frame in reused["frames"].items()
+                        },
+                        decoded_failures={},
+                        decoded_indices=tuple(reused["source_indices"]),
+                    )
+                except Exception:
+                    return None
         try:
             cache = load_manual_metric_inspection_cache(
                 root,
                 sample_id,
                 media_path=path,
-                media_type=self._metric_analysis_media_type(sample_id),
+                media_type=media_type,
                 nucleus_pending_review=pending,
             )
         except Exception:
             return None
-        if reuse_key is not None and cache is not None and cache.is_current:
-            self._metric_preview_reuse_put("manual", reuse_key, cache)
+        if file_identity(path) != source_identity:
+            return None
+        if (
+            reuse_key is not None
+            and cache is not None
+            and cache.is_current
+            and not cache.decode_failures
+            and self._preview_reuse_fits(cache.frames_by_source)
+        ):
+            self._metric_preview_reuse_put(
+                "manual",
+                reuse_key,
+                {
+                    "frames": {
+                        int(index): frame.copy()
+                        for index, frame in cache.frames_by_source.items()
+                    },
+                    "source_indices": tuple(cache.source_frame_indices),
+                },
+            )
         return cache
 
     def _manual_metric_is_current(self, sample_id: str) -> bool:
@@ -6385,6 +6439,7 @@ class MainWindow(QMainWindow):
                 create_project_structure(root)
             migrate_workspace_schema(root)
             repair_batch_registry(root)
+            self._release_metric_preview_reuse()
             self._project_root = root
             saved_breed = get_last_import_breed(root)
             if saved_breed:
@@ -7132,9 +7187,7 @@ class MainWindow(QMainWindow):
                 "workflow": False,
             }
         failed = False
-        scope = sample_load_read_scope()
-        scope.__enter__()
-        try:
+        with sample_load_read_scope():
             try:
                 yield
             except Exception:
@@ -7151,9 +7204,7 @@ class MainWindow(QMainWindow):
                             self._update_metric_freshness_label()
                         elif pending.get("workflow"):
                             self._sync_workflow_controls()
-                        if pending.get("results") and not self.__dict__.get(
-                            "_metric_transition_results_flushed"
-                        ):
+                        elif pending.get("results"):
                             self._update_sample_results_panel()
                     except Exception:
                         if not failed:
@@ -7161,8 +7212,6 @@ class MainWindow(QMainWindow):
                     finally:
                         self.__dict__.pop("_metric_transition_flushing", None)
                         self.__dict__.pop("_metric_transition_results_flushed", None)
-        finally:
-            scope.__exit__(None, None, None)
 
     def _defer_metric_transition_refresh(self, kind: str) -> bool:
         if int(self.__dict__.get("_metric_transition_depth") or 0) <= 0:
@@ -7177,11 +7226,33 @@ class MainWindow(QMainWindow):
     def _release_metric_preview_reuse(self) -> None:
         self.__dict__["_metric_preview_reuse"] = None
 
+    def _preview_reuse_nbytes(self, frames: Any) -> int:
+        if isinstance(frames, dict):
+            values = frames.values()
+        else:
+            values = frames
+        total = 0
+        for frame in values:
+            total += int(getattr(frame, "nbytes", 0) or 0)
+        return total
+
+    def _preview_reuse_fits(self, frames: Any) -> bool:
+        limit = int(
+            self.__dict__.get(
+                "_metric_preview_reuse_max_bytes",
+                _METRIC_PREVIEW_REUSE_MAX_BYTES,
+            )
+        )
+        return self._preview_reuse_nbytes(frames) <= limit
+
     def _metric_preview_reuse_get(self, kind: str, key: tuple) -> Any:
         bucket = self.__dict__.get("_metric_preview_reuse")
         if not isinstance(bucket, dict):
             return None
         if bucket.get("sample_id") != str(self.__dict__.get("_current_sample_id") or ""):
+            self._release_metric_preview_reuse()
+            return None
+        if bucket.get("project_root") != str(self.__dict__.get("_project_root") or ""):
             self._release_metric_preview_reuse()
             return None
         entry = bucket.get(kind)
@@ -7193,9 +7264,17 @@ class MainWindow(QMainWindow):
         sample_id = str(self.__dict__.get("_current_sample_id") or "")
         if not sample_id:
             return
+        frames = value.get("frames") if isinstance(value, dict) else value
+        if not self._preview_reuse_fits(frames):
+            return
         bucket = self.__dict__.get("_metric_preview_reuse")
-        if not isinstance(bucket, dict) or bucket.get("sample_id") != sample_id:
-            bucket = {"sample_id": sample_id}
+        project_root = str(self.__dict__.get("_project_root") or "")
+        if (
+            not isinstance(bucket, dict)
+            or bucket.get("sample_id") != sample_id
+            or bucket.get("project_root") != project_root
+        ):
+            bucket = {"sample_id": sample_id, "project_root": project_root}
             self.__dict__["_metric_preview_reuse"] = bucket
         bucket[kind] = (key, value)
 

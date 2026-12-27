@@ -158,6 +158,9 @@ def load_manual_metric_inspection_cache(
     media_path: Path,
     media_type: SampleMediaType,
     nucleus_pending_review: bool = False,
+    decoded_frames: dict[int, np.ndarray] | None = None,
+    decoded_failures: dict[int, str] | None = None,
+    decoded_indices: tuple[int, ...] | None = None,
 ) -> ManualMetricInspectionCache:
     """Validate and bind one saved manual run. Decode each source frame once."""
     display = load_manual_filament_orientation_display(
@@ -190,13 +193,21 @@ def load_manual_metric_inspection_cache(
     run_inputs = snapshot.run_inputs
     names = current_manual_track_names(root, sample_id, snapshot)
     colors = _track_colors(root, sample_id)
-    source_indices = tuple(range(int(snapshot.result.frame_start), int(snapshot.result.frame_end) + 1))
-    frames, failures = decode_manual_inspection_frames(
-        media_path,
-        run_inputs,
-        media_type=media_type,
-        source_indices=source_indices,
+    source_indices = (
+        tuple(int(index) for index in decoded_indices)
+        if decoded_indices is not None
+        else tuple(range(int(snapshot.result.frame_start), int(snapshot.result.frame_end) + 1))
     )
+    if decoded_frames is None:
+        frames, failures = decode_manual_inspection_frames(
+            media_path,
+            run_inputs,
+            media_type=media_type,
+            source_indices=source_indices,
+        )
+    else:
+        frames = {int(index): frame for index, frame in decoded_frames.items()}
+        failures = dict(decoded_failures or {})
     mapped = {
         index: _map_included_samples(
             snapshot,

@@ -31,7 +31,7 @@ from actintrack_app.manual_measurement_settings import (
     save_manual_measurement_settings,
 )
 from actintrack_app.manual_metric_analysis import INSPECTION_MODE_MANUAL_ORIENTATION
-from actintrack_app.manual_track_persistence import save_manual_tracks
+from actintrack_app.manual_track_persistence import load_manual_tracks, save_manual_tracks
 from actintrack_app.manual_tracks import add_track, confirm_frame, new_manual_track_document
 from actintrack_app.metadata import save_sample_crop_annotation
 from actintrack_app.orientation import OrientationState, RectROI
@@ -363,4 +363,95 @@ class TransitionReuseTests(unittest.TestCase):
         self.assertIsNotNone(window.__dict__.get("_metric_preview_reuse"))
         window._exit_cropped_preview_mode()
         window._set_active_sample(None)
+        self.assertIsNone(window.__dict__.get("_metric_preview_reuse"))
+
+    def test_sample_load_populates_results_once_inside_read_scope(self) -> None:
+        root, sample_id, stored = self._workspace(video=False)
+        window = self._open(root)
+        self._load_tree(window, sample_id)
+        self._persist_manual(root, sample_id, stored, video=False)
+        counts = {"populate": 0, "scope": 0}
+        orig = __import__(
+            "actintrack_app.gui", fromlist=["populate_sample_results_rows"]
+        ).populate_sample_results_rows
+
+        def count_populate(*args, **kwargs):
+            counts["populate"] += 1
+            if current_sample_load_read_scope() is not None:
+                counts["scope"] += 1
+            return orig(*args, **kwargs)
+
+        window._set_active_sample(None)
+        window.reset_preview_state(clear_image=True)
+        QApplication.processEvents()
+        with patch("actintrack_app.gui.populate_sample_results_rows", side_effect=count_populate):
+            self._load_tree(window, sample_id)
+
+        self.assertEqual(counts["populate"], 1)
+        self.assertEqual(counts["scope"], 1)
+        self.assertIsNone(current_sample_load_read_scope())
+
+    def test_same_geometry_rename_and_recolor_rebuild_bindings(self) -> None:
+        root, sample_id, stored = self._workspace(video=False)
+        window = self._open(root)
+        self._load_tree(window, sample_id)
+        self._persist_manual(root, sample_id, stored, video=False)
+        self._load_tree(window, sample_id)
+        self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+        self.assertEqual(window.combo_manual_metric_filament.itemText(1), "Cable")
+        window._exit_cropped_preview_mode()
+
+        document = load_manual_tracks(root, sample_id)
+        self.assertIsNotNone(document)
+        assert document is not None
+        document.tracks[0].name = "Renamed cable"
+        document.tracks[0].color = "#00ff00"
+        save_manual_tracks(root, document)
+        self._load_tree(window, sample_id)
+        freshness = window._manual_measurement_freshness_for_sample(sample_id)
+        self.assertTrue(freshness.is_current)
+        self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+        self.assertEqual(window.combo_manual_metric_filament.itemText(1), "Renamed cable")
+        cache = window._metric_analysis_session.manual_metric_cache
+        self.assertEqual(cache.names_by_track["trk_a"], "Renamed cable")
+        self.assertEqual(cache.colors_by_track["trk_a"], "#00ff00")
+        reused = window.__dict__.get("_metric_preview_reuse") or {}
+        manual = reused.get("manual")
+        self.assertIsNotNone(manual)
+        self.assertEqual(set(manual[1]), {"frames", "source_indices"})
+
+    def test_preview_reuse_skips_oversized_frames_before_copy(self) -> None:
+        root, sample_id, stored = self._workspace(video=False)
+        window = self._open(root)
+        window.__dict__["_metric_preview_reuse_max_bytes"] = 1
+        self._load_tree(window, sample_id)
+        self._persist_manual(root, sample_id, stored, video=False)
+        self._load_tree(window, sample_id)
+        self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+        reused = window.__dict__.get("_metric_preview_reuse")
+        self.assertTrue(reused is None or "manual" not in reused)
+        self.assertIsNotNone(window._cropped_preview)
+        self.assertGreater(len(window._cropped_preview.frames), 0)
+
+    def test_replaced_source_is_decoded_again(self) -> None:
+        root, sample_id, stored = self._workspace(video=False)
+        window = self._open(root)
+        self._load_tree(window, sample_id)
+        self._persist_manual(root, sample_id, stored, video=False)
+        self._load_tree(window, sample_id)
+        self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+        before = window._cropped_preview.frames[0].copy()
+        window._exit_cropped_preview_mode()
+
+        replacement = np.full((RAW_H, RAW_W, 3), 200, dtype=np.uint8)
+        cv2.imwrite(str(stored), replacement)
+        self._load_tree(window, sample_id)
+        self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+        after = window._cropped_preview.frames[0]
+        self.assertFalse(np.array_equal(before, after))
+        self.assertGreater(int(after.mean()), int(before.mean()))
+
+        other = root.parent / "other_ws"
+        create_project_structure(other)
+        window._load_project(other, "switched")
         self.assertIsNone(window.__dict__.get("_metric_preview_reuse"))
