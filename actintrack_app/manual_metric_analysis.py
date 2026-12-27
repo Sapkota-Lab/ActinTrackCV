@@ -541,4 +541,3 @@ def _decode_oriented_video_frames(
     finally:
         cap.release()
     return rows
-
