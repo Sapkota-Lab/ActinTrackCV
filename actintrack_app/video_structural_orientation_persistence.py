@@ -33,6 +33,11 @@ from actintrack_app.preview_workflow import (
     DECODE_STATUS_TRUNCATED,
     DECODE_STATUS_UNKNOWN_COVERAGE,
 )
+from actintrack_app.sample_load_reads import (
+    cached_sample_load_read,
+    invalidate_sample_load_read,
+    store_sample_load_read,
+)
 from actintrack_app.schema_compat import (
     DRAFT_VIDEO_STRUCTURAL_ORIENTATION_DIR,
     draft_video_structural_orientation_path,
@@ -236,6 +241,7 @@ def save_video_structural_orientation_snapshot(
     _validate_snapshot_consistency(parsed)
     path = _resolved_draft_path(root, sid)
     _atomic_write_json(path, payload)
+    invalidate_sample_load_read("video_structural_snapshot", path)
     return path
 
 
@@ -251,7 +257,11 @@ def load_video_structural_orientation_snapshot(
     """
     sid = _validated_sample_id(sample_id)
     path = _resolved_draft_path(root, sid)
+    hit, cached = cached_sample_load_read("video_structural_snapshot", path)
+    if hit:
+        return cached
     if not path.is_file():
+        store_sample_load_read("video_structural_snapshot", path, None)
         return None
     try:
         text = path.read_text(encoding="utf-8")
@@ -272,6 +282,7 @@ def load_video_structural_orientation_snapshot(
         raise
     except (TypeError, ValueError, KeyError, ScientificAnnotationError) as exc:
         raise VideoStructuralOrientationDraftCorruptError(str(exc)) from exc
+    store_sample_load_read("video_structural_snapshot", path, snapshot)
     return snapshot
 
 

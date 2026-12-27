@@ -244,6 +244,7 @@ from actintrack_app.scientific_annotations import (
     scientific_valid_mask_for_tracking,
     valid_mask_crop_local,
 )
+from actintrack_app.sample_load_reads import sample_load_read_scope
 from actintrack_app.sample_preview_cache import (
     CachedSampleMedia,
     SampleMediaCache,
@@ -3814,6 +3815,9 @@ class MainWindow(QMainWindow):
         open_trace_filaments_dialog(self)
 
     def _update_sample_results_panel(self) -> None:
+        if self.__dict__.get("_sample_load_refresh_deferred"):
+            self.__dict__["_sample_load_refresh_pending"] = True
+            return
         if self.__dict__.get("lbl_sample_results") is None:
             return
         sid = self._current_sample_id
@@ -7207,6 +7211,19 @@ class MainWindow(QMainWindow):
         self._update_playback_controls_state()
 
     def _load_sample_data_context(self, *, render_full_preview: bool = True) -> bool:
+        with sample_load_read_scope():
+            self.__dict__["_sample_load_refresh_deferred"] = True
+            self.__dict__["_sample_load_refresh_pending"] = False
+            try:
+                return self._load_sample_data_context_body(
+                    render_full_preview=render_full_preview
+                )
+            finally:
+                self.__dict__["_sample_load_refresh_deferred"] = False
+                if self.__dict__.pop("_sample_load_refresh_pending", False):
+                    self._update_sample_results_panel()
+
+    def _load_sample_data_context_body(self, *, render_full_preview: bool = True) -> bool:
         path = self._sample_file_path()
         if path is None or not path.exists():
             if render_full_preview:

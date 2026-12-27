@@ -30,6 +30,11 @@ from actintrack_app.manual_tracks import (
     _validated_points,
     new_manual_track_document,
 )
+from actintrack_app.sample_load_reads import (
+    cached_sample_load_read,
+    invalidate_sample_load_read,
+    store_sample_load_read,
+)
 from actintrack_app.schema_compat import (
     MANUAL_TRACKS_DIR,
     manual_tracks_archive_dir,
@@ -77,6 +82,7 @@ def save_manual_tracks(root: Path, document: ManualTrackDocument) -> Path:
     parsed = _document_from_dict(payload, expected_sample_id=sid)
     path = _resolved_track_path(root, sid)
     _atomic_write_json(path, _document_to_dict(parsed))
+    invalidate_sample_load_read("manual_tracks", path)
     return path
 
 
@@ -88,7 +94,11 @@ def load_manual_tracks(root: Path, sample_id: str) -> ManualTrackDocument | None
     """
     sid = _validated_sample_id(sample_id)
     path = _resolved_track_path(root, sid)
+    hit, cached = cached_sample_load_read("manual_tracks", path)
+    if hit:
+        return cached
     if not path.is_file():
+        store_sample_load_read("manual_tracks", path, None)
         return None
     try:
         text = path.read_text(encoding="utf-8")
@@ -103,11 +113,13 @@ def load_manual_tracks(root: Path, sample_id: str) -> ManualTrackDocument | None
             "Manual track file is not valid JSON."
         ) from exc
     try:
-        return _document_from_dict(payload, expected_sample_id=sid)
+        document = _document_from_dict(payload, expected_sample_id=sid)
     except ManualTrackDraftCorruptError:
         raise
     except (ManualTrackError, TypeError, ValueError, KeyError) as exc:
         raise ManualTrackDraftCorruptError(str(exc)) from exc
+    store_sample_load_read("manual_tracks", path, document)
+    return document
 
 
 def _validated_sample_id(sample_id: str) -> str:
@@ -304,6 +316,7 @@ def archive_manual_tracks(root: Path, sample_id: str) -> Path | None:
             os.fsync(outgoing.fileno())
         os.replace(tmp_path, dest)
         live.unlink()
+        invalidate_sample_load_read("manual_tracks", live)
     except Exception:
         if fd_owned:
             try:
