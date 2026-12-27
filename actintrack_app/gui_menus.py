@@ -268,6 +268,13 @@ def setup_application_menus(window: "MainWindow") -> None:
     act_view_analysis = QAction("View &Analysis…", window)
     act_view_analysis.triggered.connect(window.show_analysis_view)
     analysis_menu.addAction(act_view_analysis)
+    act_manual_orientation = QAction("Manual &Filament Orientation…", window)
+    act_manual_orientation.setToolTip(
+        "Review saved manual Filament Orientation for the current video sample."
+    )
+    act_manual_orientation.triggered.connect(window._on_manual_filament_orientation)
+    analysis_menu.addAction(act_manual_orientation)
+    window._act_manual_filament_orientation = act_manual_orientation
 
     help_menu = mb.addMenu("&Help")
     act_how = QAction("Getting Started…", window)

@@ -196,6 +196,8 @@ class AnalysisViewWidget(QWidget):
 
     # sample_id, condition_group, sample_label, metric_id
     show_all_measurements_requested = pyqtSignal(str, str, str, object)
+    # sample_id, sample_label
+    manual_filament_orientation_requested = pyqtSignal(str, str)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -756,8 +758,6 @@ class AnalysisViewWidget(QWidget):
             return
         col = index.column()
         metric_id = SAMPLE_DETAIL_METRIC_COLUMNS.get(col)
-        if metric_id is None:
-            return
         row = index.row()
         identity_item = table.item(row, 0)
         if identity_item is None:
@@ -765,26 +765,35 @@ class AnalysisViewWidget(QWidget):
         meta = identity_item.data(Qt.ItemDataRole.UserRole + 1)
         if not isinstance(meta, dict):
             return
-        metric_value = {
-            MetricId.GENERAL_MOVEMENT: meta.get("general_movement"),
-            MetricId.OPTICAL_FLOW: meta.get("of_general_movement"),
-            MetricId.TOWARD_NUCLEUS: meta.get("toward_nucleus_velocity"),
-            MetricId.ORIENTATION: meta.get("orientation_median_deg"),
-            MetricId.VIDEO_ORIENTATION: (
-                meta.get("video_orientation_equal_frame_median_deg")
-                if col == 11
-                else meta.get("video_orientation_pooled_median_deg")
-            ),
-        }.get(metric_id)
-        if metric_value is None:
-            return
         sample_id = str(meta.get("sample_id") or "").strip()
         if not sample_id:
             return
+        metric_value = None
+        if metric_id is not None:
+            metric_value = {
+                MetricId.GENERAL_MOVEMENT: meta.get("general_movement"),
+                MetricId.OPTICAL_FLOW: meta.get("of_general_movement"),
+                MetricId.TOWARD_NUCLEUS: meta.get("toward_nucleus_velocity"),
+                MetricId.ORIENTATION: meta.get("orientation_median_deg"),
+                MetricId.VIDEO_ORIENTATION: (
+                    meta.get("video_orientation_equal_frame_median_deg")
+                    if col == 11
+                    else meta.get("video_orientation_pooled_median_deg")
+                ),
+            }.get(metric_id)
         menu = QMenu(self)
-        action = menu.addAction("Show All Measurements")
+        manual_action = menu.addAction("Manual Filament Orientation")
+        show_action = None
+        if metric_id is not None and metric_value is not None:
+            show_action = menu.addAction("Show All Measurements")
         chosen = menu.exec(table.viewport().mapToGlobal(pos))
-        if chosen is action:
+        if chosen is manual_action:
+            self.manual_filament_orientation_requested.emit(
+                sample_id,
+                str(meta.get("sample_label") or ""),
+            )
+            return
+        if show_action is not None and chosen is show_action and metric_id is not None:
             self.show_all_measurements_requested.emit(
                 sample_id,
                 str(meta.get("breed") or ""),

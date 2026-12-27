@@ -11,6 +11,7 @@ import json
 import math
 import sys
 import uuid
+import weakref
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -683,6 +684,9 @@ class MainWindow(QMainWindow):
             self._analysis_view.show_all_measurements_requested.connect(
                 self._on_show_all_measurements
             )
+            self._analysis_view.manual_filament_orientation_requested.connect(
+                self._on_manual_filament_orientation_for_sample
+            )
         self._set_tracking_settings_editable(False)
         setup_application_menus(self)
         self._load_project(self._workspace_root, "Workspace project loaded")
@@ -1236,6 +1240,73 @@ class MainWindow(QMainWindow):
         window.show()
         window.raise_()
         window.activateWindow()
+
+    def _on_manual_filament_orientation(self) -> None:
+        sample_id = str(self.__dict__.get("_current_sample_id") or "")
+        label = ""
+        sample = self.__dict__.get("_current_sample")
+        if isinstance(sample, dict):
+            label = str(sample.get("display_name") or sample.get("batch_name") or "")
+        self._on_manual_filament_orientation_for_sample(sample_id, label)
+
+    def _on_manual_filament_orientation_for_sample(
+        self,
+        sample_id: str,
+        sample_label: str = "",
+    ) -> None:
+        if self._project_root is None:
+            gui_dialogs.information(
+                self,
+                "Manual Filament Orientation",
+                "Open or create a workspace first.",
+            )
+            return
+        sid = str(sample_id or "").strip()
+        if not sid:
+            gui_dialogs.information(
+                self,
+                "Manual Filament Orientation",
+                "Select a video sample first.",
+            )
+            return
+        if self._sample_media_type_for_id(sid) is not SampleMediaType.VIDEO:
+            gui_dialogs.information(
+                self,
+                "Manual Filament Orientation",
+                "Manual Filament Orientation is available for video samples.",
+            )
+            return
+        from actintrack_app.manual_filament_orientation_window import (
+            ManualFilamentOrientationWindow,
+        )
+
+        window = ManualFilamentOrientationWindow(
+            self._project_root,
+            sid,
+            media_path=self._sample_media_path(sid),
+            sample_label=str(sample_label or sid),
+            nucleus_pending_review=self._sample_nucleus_pending_review(sid),
+            parent=self,
+        )
+        self._measurement_inspectors.append(window)
+        owner_ref = weakref.ref(self)
+
+        def _forget(*_args: object, inspector=window, owner_ref=owner_ref) -> None:
+            owner = owner_ref()
+            if owner is None:
+                return
+            owner._forget_measurement_inspector(inspector)
+
+        window.destroyed.connect(_forget)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _forget_measurement_inspector(self, window: object) -> None:
+        inspectors = self.__dict__.get("_measurement_inspectors") or []
+        self.__dict__["_measurement_inspectors"] = [
+            item for item in inspectors if item is not window
+        ]
 
     def _close_measurement_inspectors(self) -> None:
         inspectors = list(self.__dict__.get("_measurement_inspectors") or [])
@@ -3174,9 +3245,10 @@ class MainWindow(QMainWindow):
                 self._update_metric_freshness_label()
             return "running"
         manual_ready = False
-        if self._sample_media_type_for_id(sid) is SampleMediaType.VIDEO and self._project_root:
+        project_root = self.__dict__.get("_project_root")
+        if self._sample_media_type_for_id(sid) is SampleMediaType.VIDEO and project_root:
             try:
-                manual_ready = load_manual_tracks(self._project_root, sid) is not None
+                manual_ready = load_manual_tracks(project_root, sid) is not None
             except Exception:
                 manual_ready = False
         if not self._sample_has_valid_data_and_roi(sid) and not manual_ready:
@@ -4997,9 +5069,11 @@ class MainWindow(QMainWindow):
             ),
         )
         previous = None
-        if self._project_root is not None and self._current_sample is not None:
+        project_root = self.__dict__.get("_project_root")
+        current_sample = self.__dict__.get("_current_sample")
+        if project_root is not None and current_sample is not None:
             previous = get_sample_annotation(
-                self._project_root, str(self._current_sample["sample_id"])
+                project_root, str(current_sample["sample_id"])
             )
         return preserve_manual_measurement_settings(ann, previous)
 

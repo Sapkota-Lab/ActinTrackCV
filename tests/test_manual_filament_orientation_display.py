@@ -1,0 +1,456 @@
+"""VO-6C: compact manual Filament Orientation results from a saved snapshot."""
+
+from __future__ import annotations
+
+import csv
+import io
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import cv2
+import numpy as np
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
+
+from actintrack_app.annotation_schema import build_sample_annotation
+from actintrack_app.condition_group_manager import create_condition_group
+from actintrack_app.gui import MainWindow
+from actintrack_app.manual_filament_orientation_display import (
+    SOURCE_FRAME_INDEX_BASIS,
+    load_manual_filament_orientation_display,
+    manual_filament_orientation_csv,
+    summarize_saved_manual_snapshot,
+)
+from actintrack_app.manual_filament_orientation_window import (
+    ManualFilamentOrientationWindow,
+)
+from actintrack_app.manual_measurement_persistence import (
+    ManualMeasurementSnapshot,
+    load_manual_measurement_snapshot,
+)
+from actintrack_app.manual_measurement_run import ManualMeasurementRunInputs
+from actintrack_app.manual_measurement_settings import (
+    SPACING_UNIT_PX,
+    ManualMeasurementSettings,
+    save_manual_measurement_settings,
+)
+from actintrack_app.manual_measurements import (
+    ManualCoverageRow,
+    ManualFilamentFrameResult,
+    ManualLocalMeasurement,
+    ManualVideoMeasurementResult,
+    ManualVideoSummary,
+)
+from actintrack_app.manual_track_persistence import (
+    archive_manual_tracks,
+    load_manual_tracks,
+    save_manual_tracks,
+)
+from actintrack_app.manual_tracks import (
+    STATUS_CONFIRMED,
+    STATUS_MISSING,
+    add_track,
+    confirm_frame,
+    mark_missing,
+    new_manual_track_document,
+)
+from actintrack_app.metadata import save_sample_crop_annotation
+from actintrack_app.orientation import OrientationState, RectROI
+from actintrack_app.project_manager import create_project_structure
+from actintrack_app.sample_service import create_sample_from_data
+from actintrack_app.schema_compat import manual_tracks_archive_dir
+from actintrack_app.scientific_annotations import CellRegion, CutoffBoundary, NucleusReference
+from actintrack_app.utils import CROP_METADATA_JSON, METADATA_DIR
+
+
+RAW_W, RAW_H = 64, 48
+PATH = ((10.0, 12.0), (28.0, 20.0), (40.0, 30.0))
+PATH_B = ((12.0, 30.0), (24.0, 18.0), (36.0, 14.0))
+
+
+def _solid_frame(value: int) -> np.ndarray:
+    frame = np.full((RAW_H, RAW_W, 3), int(value), dtype=np.uint8)
+    frame[8:16, 8:16] = (255, value, 0)
+    return frame
+
+
+def _write_video(path: Path, frames: list[np.ndarray]) -> bool:
+    writer = cv2.VideoWriter(
+        str(path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        5.0,
+        (RAW_W, RAW_H),
+    )
+    if not writer.isOpened():
+        writer.release()
+        return False
+    try:
+        for frame in frames:
+            writer.write(frame)
+    finally:
+        writer.release()
+    return path.is_file() and path.stat().st_size > 0
+
+
+def _filament_frame(track_id: str, frame_index: int, angles: tuple[float, ...]):
+    accepted = tuple(float(angle) for angle in angles)
+    locals_ = tuple(
+        ManualLocalMeasurement(
+            track_id=track_id,
+            frame_index=frame_index,
+            sample_index=index,
+            s_px=float(index),
+            x_px=0.0,
+            y_px=0.0,
+            tangent_xy=None,
+            local_orientation_deg=None,
+            angle_relative_nucleus_deg=angle,
+            included=True,
+            exclusion_reason="",
+        )
+        for index, angle in enumerate(accepted)
+    )
+    median = float(np.median(accepted)) if accepted else None
+    return ManualFilamentFrameResult(
+        track_id=track_id,
+        track_name=track_id,
+        frame_index=frame_index,
+        status=STATUS_CONFIRMED,
+        measured=True,
+        locals=locals_,
+        accepted_angles_deg=accepted,
+        median_angle_relative_nucleus_deg=median,
+        exclusion_reason="",
+        confirmation_method=None,
+        source_frame=frame_index,
+    )
+
+
+def _fixture_snapshot() -> ManualMeasurementSnapshot:
+    frames = (
+        _filament_frame("A", 0, (10, 10, 10, 10, 10)),
+        _filament_frame("B", 0, (80,)),
+        _filament_frame("A", 1, (30,)),
+        ManualFilamentFrameResult(
+            track_id="B",
+            track_name="B",
+            frame_index=1,
+            status=STATUS_MISSING,
+            measured=False,
+            locals=(),
+            accepted_angles_deg=(),
+            median_angle_relative_nucleus_deg=None,
+            exclusion_reason="Filament is marked missing on this frame.",
+            confirmation_method=None,
+            source_frame=1,
+        ),
+    )
+    coverage = (
+        ManualCoverageRow("A", 0, STATUS_CONFIRMED, ""),
+        ManualCoverageRow("B", 0, STATUS_CONFIRMED, ""),
+        ManualCoverageRow("A", 1, STATUS_CONFIRMED, ""),
+        ManualCoverageRow("B", 1, STATUS_MISSING, "Filament is marked missing on this frame."),
+    )
+    result = ManualVideoMeasurementResult(
+        sample_id="sample_1",
+        source_frame_count=2,
+        spacing_px=5.0,
+        nucleus_xy_raw=(0.0, 5.0),
+        filament_frames=frames,
+        coverage=coverage,
+        frames=(),
+        tracks=(),
+        video=ManualVideoSummary(None, None, None, (), (), 0),
+        selected_track_ids=("A", "B"),
+        frame_start=0,
+        frame_end=1,
+    )
+    inputs = ManualMeasurementRunInputs(
+        sample_id="sample_1",
+        source_path="/lab/raw/cell.avi",
+        source_filename="cell.avi",
+        source_frame_count=2,
+        raw_width=32,
+        raw_height=32,
+        orientation=OrientationState(),
+        nucleus_xy_oriented=(0.0, 5.0),
+        nucleus_xy_raw=(0.0, 5.0),
+        spacing_value=5.0,
+        spacing_unit=SPACING_UNIT_PX,
+        microns_per_pixel=None,
+        restrict_to_analysis_region=False,
+        crop=None,
+        geometry_fingerprint=(),
+        valid_mask=None,
+    )
+    return ManualMeasurementSnapshot(1, "sample_1", "run-fixture", inputs, result)
+
+
+class ManualFilamentOrientationDisplayTests(unittest.TestCase):
+    def test_fixture_labels_match_equal_frame_and_equal_filament_hierarchies(self) -> None:
+        display = summarize_saved_manual_snapshot(_fixture_snapshot())
+        self.assertEqual(display.video_pooled_median_deg, 10.0)
+        self.assertEqual(display.equal_frames_median_deg, 37.5)
+        self.assertEqual(display.equal_filaments_median_deg, 50.0)
+        frame0 = next(item for item in display.frames if item.source_frame_index == 0)
+        self.assertEqual(frame0.pooled_median_deg, 10.0)
+        self.assertEqual(frame0.equal_filament_median_deg, 45.0)
+        track_a = next(item for item in display.tracks if item.track_id == "A")
+        self.assertEqual(track_a.equal_frame_median_deg, 20.0)
+        missing = next(row for row in display.coverage if row.track_id == "B" and row.frame_index == 1)
+        self.assertEqual(missing.status, STATUS_MISSING)
+
+    def test_filter_runs_before_summaries(self) -> None:
+        display = summarize_saved_manual_snapshot(
+            _fixture_snapshot(),
+            track_ids=("A",),
+            source_frame_start=0,
+            source_frame_end=0,
+        )
+        self.assertEqual(display.video_pooled_median_deg, 10.0)
+        self.assertEqual(display.equal_frames_median_deg, 10.0)
+        self.assertEqual(display.equal_filaments_median_deg, 10.0)
+        self.assertEqual(tuple(item.track_id for item in display.tracks), ("A",))
+        self.assertEqual(tuple(item.source_frame_index for item in display.frames), (0,))
+
+    def test_csv_keeps_full_precision_identities_and_index_basis(self) -> None:
+        display = summarize_saved_manual_snapshot(_fixture_snapshot())
+        text = manual_filament_orientation_csv(display)
+        rows = list(csv.DictReader(io.StringIO(text)))
+        video = next(row for row in rows if row["value_name"] == "equal_frames_median_deg")
+        self.assertEqual(video["value"], repr(37.5))
+        self.assertEqual(video["sample_id"], "sample_1")
+        self.assertEqual(video["run_id"], "run-fixture")
+        self.assertEqual(video["source_frame_index_basis"], SOURCE_FRAME_INDEX_BASIS)
+        self.assertEqual(video["spacing_value"], repr(5.0))
+        self.assertEqual(video["spacing_unit"], "px")
+        local = next(row for row in rows if row["record_type"] == "local")
+        self.assertEqual(local["track_id"], "A")
+        self.assertEqual(local["source_frame_index"], "0")
+        coverage = next(
+            row
+            for row in rows
+            if row["record_type"] == "coverage" and row["track_id"] == "B" and row["source_frame_index"] == "1"
+        )
+        self.assertEqual(coverage["value_name"], STATUS_MISSING)
+        excluded = next(
+            row
+            for row in rows
+            if row["record_type"] == "track_frame" and row["track_id"] == "B" and row["source_frame_index"] == "1"
+        )
+        self.assertEqual(excluded["value"], "")
+        self.assertIn("missing", excluded["exclusion_or_coverage_reason"].lower())
+
+    def test_stale_csv_is_rejected(self) -> None:
+        display = summarize_saved_manual_snapshot(_fixture_snapshot())
+        stale = display.__class__(**{**display.__dict__, "is_current": False, "missing_reason": "outdated"})
+        with self.assertRaises(ValueError):
+            manual_filament_orientation_csv(stale)
+
+
+class ManualFilamentOrientationFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _workspace(self, *, second_track: bool = False) -> tuple[Path, str, Path]:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        root = tmp / "ws"
+        create_project_structure(root)
+        breed = create_condition_group(root, "WT").id
+        source = tmp / "clip.avi"
+        frames = [_solid_frame(value) for value in (30, 90, 150)]
+        if not _write_video(source, frames):
+            self.skipTest("MJPG encoder is unavailable")
+        _batch, row = create_sample_from_data(root, breed, source)
+        sample_id = str(row["sample_id"])
+        stored = root / str(row["stored_path"])
+        crop = RectROI(8, 8, 48, 32)
+        ann = build_sample_annotation(
+            sample_id=sample_id,
+            group=breed,
+            batch_name=str(row.get("batch_name", "clip")),
+            batch_id=str(row.get("batch_id", "")),
+            original_file=str(row.get("original_filename", source.name)),
+            stored_raw_path=str(row.get("stored_path", "")),
+            reference_frame_index=0,
+            orientation=OrientationState(),
+            roi=crop,
+            original_dimensions={"width": RAW_W, "height": RAW_H},
+            oriented_dimensions={"width": RAW_W, "height": RAW_H},
+            review_status="approved",
+            nucleus_reference=NucleusReference(x=20.0, y=36.0),
+            cutoff_boundary=CutoffBoundary(y=36.0),
+            cell_region=CellRegion.from_rect(crop),
+        )
+        save_sample_crop_annotation(root / METADATA_DIR / CROP_METADATA_JSON, sample_id, ann)
+        document = new_manual_track_document(
+            sample_id=sample_id,
+            source_path=str(stored),
+            source_filename=stored.name,
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+        )
+        add_track(document, track_id="trk_a", name="Cable", color="#4fc3f7", start_frame=0)
+        confirm_frame(document, "trk_a", 0, PATH)
+        confirm_frame(document, "trk_a", 1, PATH)
+        if second_track:
+            add_track(document, track_id="trk_b", name="Other", color="#81c784", start_frame=0)
+            confirm_frame(document, "trk_b", 0, PATH_B)
+            mark_missing(document, "trk_b", 1)
+        save_manual_tracks(root, document)
+        save_manual_measurement_settings(
+            root,
+            sample_id,
+            ManualMeasurementSettings(5.0, SPACING_UNIT_PX, True),
+        )
+        return root, sample_id, stored
+
+    def _open(self, root: Path) -> MainWindow:
+        with patch("actintrack_app.gui.default_workspace_root", return_value=root), patch(
+            "actintrack_app.gui.DEFAULT_SOURCE_ROOT", root
+        ):
+            window = MainWindow()
+        window._project_root = root
+        return window
+
+    def test_missing_snapshot_shows_action_instead_of_zero(self) -> None:
+        root, sample_id, stored = self._workspace()
+        display = load_manual_filament_orientation_display(
+            root, sample_id, media_path=stored
+        )
+        self.assertFalse(display.is_current)
+        self.assertIsNone(display.video_pooled_median_deg)
+        self.assertNotEqual(display.video_pooled_median_deg, 0.0)
+        self.assertTrue(display.action)
+        window = ManualFilamentOrientationWindow(
+            root, sample_id, media_path=stored, sample_label="clip"
+        )
+        try:
+            self.assertIn("—", window.lbl_summaries.text())
+            self.assertNotIn("0.0", window.lbl_summaries.text())
+            self.assertFalse(window.btn_copy.isEnabled())
+            self.assertFalse(window.btn_csv.isEnabled())
+            self.assertTrue(window.lbl_status.text())
+        finally:
+            window.close()
+
+    def test_full_flow_reopen_filter_keyboard_and_csv(self) -> None:
+        root, sample_id, stored = self._workspace(second_track=True)
+        main = self._open(root)
+        try:
+            status = main.run_metrics_for_sample_id(sample_id)
+            self.assertIn(status, {"analyzed", "error"})
+            snapshot = load_manual_measurement_snapshot(root, sample_id)
+            self.assertIsNotNone(snapshot)
+            assert snapshot is not None
+            main._current_sample_id = sample_id
+            main._current_sample = {"sample_id": sample_id, "batch_name": "clip"}
+            main._on_manual_filament_orientation()
+            inspectors = list(main._measurement_inspectors)
+            self.assertEqual(len(inspectors), 1)
+            view = inspectors[0]
+            self.assertIsInstance(view, ManualFilamentOrientationWindow)
+            self.assertTrue(view._display is not None and view._display.is_current)
+            self.assertIn("Equal frames", view.lbl_summaries.text())
+            self.assertIn("Equal filaments", view.lbl_summaries.text())
+            self.assertIn("median of per-frame equal-filament summaries", view.lbl_summaries.text())
+            self.assertIn("median of per-track equal-frame summaries", view.lbl_summaries.text())
+            self.assertGreater(view.tbl_track_frames.rowCount(), 0)
+            self.assertGreater(view.tbl_coverage.rowCount(), 0)
+            pooled = view._display.video_pooled_median_deg
+            self.assertIsNotNone(pooled)
+            view.copy_summaries()
+            copied = QApplication.clipboard().text()
+            self.assertIn(repr(float(pooled)), copied)
+            self.assertIn(SOURCE_FRAME_INDEX_BASIS, copied)
+            csv_path = root / "manual.csv"
+            csv_path.write_text(manual_filament_orientation_csv(view._display), encoding="utf-8")
+            exported = csv_path.read_text(encoding="utf-8")
+            self.assertIn(repr(float(pooled)), exported)
+            self.assertIn("0-based original source frame index", exported)
+            view.list_tracks.item(1).setSelected(False)
+            view.spin_end.setFocus()
+            QTest.keyClick(view.spin_end, Qt.Key.Key_Down)
+            view.btn_apply.click()
+            self.assertEqual(view._display.selected_track_ids, ("trk_a",))
+            self.assertEqual(view._display.source_frame_end, 1)
+            self.assertTrue(all(item.track_id == "trk_a" for item in view._display.track_frames))
+            view.list_tracks.clearSelection()
+            view.refresh()
+            self.assertIsNone(view._display.video_pooled_median_deg)
+            self.assertIn("—", view.lbl_summaries.text())
+            view.close()
+            reopened = ManualFilamentOrientationWindow(
+                root, sample_id, media_path=stored, sample_label="clip"
+            )
+            try:
+                self.assertTrue(reopened._display is not None and reopened._display.is_current)
+                self.assertEqual(
+                    reopened._display.video_pooled_median_deg,
+                    snapshot.result.video.pooled_median_deg,
+                )
+            finally:
+                reopened.close()
+        finally:
+            main.close()
+
+    def test_stale_results_are_not_shown_or_exported(self) -> None:
+        root, sample_id, stored = self._workspace()
+        main = self._open(root)
+        try:
+            main.run_metrics_for_sample_id(sample_id)
+            document = load_manual_tracks(root, sample_id)
+            assert document is not None
+            confirm_frame(document, "trk_a", 2, PATH)
+            save_manual_tracks(root, document)
+            display = load_manual_filament_orientation_display(
+                root, sample_id, media_path=stored
+            )
+            self.assertFalse(display.is_current)
+            self.assertIsNone(display.video_pooled_median_deg)
+            window = ManualFilamentOrientationWindow(
+                root, sample_id, media_path=stored
+            )
+            try:
+                self.assertIn("outdated", window.lbl_status.text().lower())
+                self.assertFalse(window.btn_csv.isEnabled())
+                self.assertEqual(window.tbl_track_frames.rowCount(), 0)
+            finally:
+                window.close()
+        finally:
+            main.close()
+
+    def test_same_second_archives_do_not_overwrite(self) -> None:
+        root, sample_id, _stored = self._workspace()
+        first = archive_manual_tracks(root, sample_id)
+        self.assertIsNotNone(first)
+        document = new_manual_track_document(
+            sample_id=sample_id,
+            source_path="clip.avi",
+            source_filename="clip.avi",
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+        )
+        add_track(document, track_id="trk_a", name="Cable", color="#4fc3f7", start_frame=0)
+        confirm_frame(document, "trk_a", 0, PATH)
+        save_manual_tracks(root, document)
+        second = archive_manual_tracks(root, sample_id)
+        self.assertIsNotNone(second)
+        assert first is not None and second is not None
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.is_file())
+        self.assertTrue(second.is_file())
+        archives = list(manual_tracks_archive_dir(root).glob(f"{sample_id}.*.json"))
+        self.assertEqual(len(archives), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
