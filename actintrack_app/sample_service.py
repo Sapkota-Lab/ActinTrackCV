@@ -242,6 +242,10 @@ def sample_has_derived_state(root: Path, sample_id: str) -> bool:
     video_orientation_draft = draft_video_structural_orientation_path(root, sample_id)
     if video_orientation_draft.is_file():
         return True
+    from actintrack_app.schema_compat import draft_manual_measurements_path
+
+    if draft_manual_measurements_path(root, sample_id).is_file():
+        return True
     row = _row_by_sample_id(root, sample_id)
     if not row:
         return False
@@ -289,6 +293,18 @@ def clear_sample_derived_state(root: Path, sample_id: str) -> None:
     video_orientation_draft = draft_video_structural_orientation_path(root, sample_id)
     if video_orientation_draft.is_file():
         video_orientation_draft.unlink(missing_ok=True)
+
+    from actintrack_app.schema_compat import (
+        draft_manual_measurements_path,
+        manual_measurement_settings_path,
+    )
+
+    manual_result = draft_manual_measurements_path(root, sample_id)
+    if manual_result.is_file():
+        manual_result.unlink(missing_ok=True)
+    manual_settings = manual_measurement_settings_path(root, sample_id)
+    if manual_settings.is_file():
+        manual_settings.unlink(missing_ok=True)
 
     for path in collect_processed_artifacts_for_sample(root, row):
         if path.is_file():

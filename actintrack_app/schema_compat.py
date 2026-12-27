@@ -30,7 +30,9 @@ DRAFT_TRACKING_DIR = "draft_tracking"
 DRAFT_OPTICAL_FLOW_DIR = "draft_optical_flow"
 DRAFT_STRUCTURAL_ORIENTATION_DIR = "draft_structural_orientation"
 DRAFT_VIDEO_STRUCTURAL_ORIENTATION_DIR = "draft_video_structural_orientation"
+DRAFT_MANUAL_MEASUREMENTS_DIR = "draft_manual_measurements"
 MANUAL_TRACKS_DIR = "manual_tracks"
+MANUAL_MEASUREMENT_SETTINGS_DIR = "manual_measurement_settings"
 
 
 def _utc_now_iso() -> str:
@@ -371,6 +373,29 @@ def resolve_manual_tracks_path(root: Path, data_id: str) -> Path | None:
 
 def manual_tracks_archive_dir(root: Path) -> Path:
     return Path(root).resolve() / METADATA_DIR / MANUAL_TRACKS_DIR / "archive"
+
+
+def manual_measurement_settings_path(root: Path, data_id: str) -> Path:
+    return (
+        Path(root).resolve()
+        / METADATA_DIR
+        / MANUAL_MEASUREMENT_SETTINGS_DIR
+        / f"{data_id}.json"
+    )
+
+
+def draft_manual_measurements_path(root: Path, data_id: str) -> Path:
+    return (
+        Path(root).resolve()
+        / METADATA_DIR
+        / DRAFT_MANUAL_MEASUREMENTS_DIR
+        / f"{data_id}.json"
+    )
+
+
+def resolve_draft_manual_measurements_path(root: Path, data_id: str) -> Path | None:
+    path = draft_manual_measurements_path(root, data_id)
+    return path if path.is_file() else None
 
 
 def migrate_draft_tracking_filenames(root: Path, id_map: dict[str, str]) -> int:

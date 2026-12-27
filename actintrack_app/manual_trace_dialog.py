@@ -23,7 +23,9 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
+    QCheckBox,
     QColorDialog,
+    QComboBox,
     QDialog,
     QGridLayout,
     QHBoxLayout,
@@ -52,6 +54,23 @@ from actintrack_app.gui_styles import (
     COLOR_FIELD_TEXT,
     COLOR_WORKSPACE_BACKGROUND,
     apply_workbench_action_button,
+)
+from actintrack_app.manual_measurement_freshness import (
+    FRESHNESS_CURRENT,
+    FRESHNESS_STALE,
+    evaluate_manual_measurement_freshness,
+)
+from actintrack_app.manual_measurement_run import (
+    build_manual_measurement_run_inputs,
+    evaluate_manual_measurement_setup,
+)
+from actintrack_app.manual_measurement_settings import (
+    SPACING_UNIT_PX,
+    SPACING_UNIT_UM,
+    ManualMeasurementSettings,
+    load_manual_measurement_settings,
+    resolved_restrict_to_analysis_region,
+    save_manual_measurement_settings,
 )
 from actintrack_app.manual_trace_decode import ManualTraceDecodeError, VerifiedVideoFrames
 from actintrack_app.manual_trace_session import ManualTraceSession, ManualTraceSessionError
@@ -117,6 +136,8 @@ QDialog#{TRACE_DIALOG_OBJECT_NAME} QListWidget::item:selected {{
     color: {COLOR_FIELD_TEXT};
 }}
 QDialog#{TRACE_DIALOG_OBJECT_NAME} QLineEdit,
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QComboBox,
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QCheckBox,
 QDialog#{TRACE_DIALOG_OBJECT_NAME} QSpinBox {{
     background-color: {COLOR_FIELD_BACKGROUND};
     color: {COLOR_FIELD_TEXT};
@@ -547,6 +568,20 @@ class TraceFilamentsDialog(QDialog):
         self.lbl_status = QLabel("")
         self.lbl_status.setWordWrap(True)
         side_layout.addWidget(self.lbl_status)
+        settings_row = QHBoxLayout()
+        self.edit_spacing = QLineEdit()
+        self.edit_spacing.setPlaceholderText("Spacing")
+        self.combo_spacing_unit = QComboBox()
+        self.combo_spacing_unit.addItem("px", SPACING_UNIT_PX)
+        self.combo_spacing_unit.addItem("µm", SPACING_UNIT_UM)
+        settings_row.addWidget(self.edit_spacing, stretch=1)
+        settings_row.addWidget(self.combo_spacing_unit)
+        side_layout.addLayout(settings_row)
+        self.chk_restrict_region = QCheckBox("Restrict measurements to analysis region")
+        side_layout.addWidget(self.chk_restrict_region)
+        self.lbl_measurement = QLabel("")
+        self.lbl_measurement.setWordWrap(True)
+        side_layout.addWidget(self.lbl_measurement)
         self.list_tracks = QListWidget()
         self.list_tracks.currentItemChanged.connect(self._on_track_selected)
         side_layout.addWidget(self.list_tracks, stretch=1)
@@ -644,6 +679,10 @@ class TraceFilamentsDialog(QDialog):
         self.canvas.insert_requested.connect(self._on_insert)
         self.canvas.trace_dragged.connect(self._on_trace_dragged)
         self.canvas.view_changed.connect(self._place_finish_button)
+        self.edit_spacing.editingFinished.connect(self._save_measurement_settings)
+        self.combo_spacing_unit.currentIndexChanged.connect(self._save_measurement_settings)
+        self.chk_restrict_region.toggled.connect(self._save_measurement_settings)
+        self._load_measurement_settings()
 
     def _refresh(self) -> None:
         decode_ok = True
@@ -682,6 +721,7 @@ class TraceFilamentsDialog(QDialog):
         self._reload_track_list()
         self._update_status()
         self._update_controls()
+        self._update_measurement_status()
         self._place_finish_button()
 
     def _update_status(self) -> None:
@@ -861,9 +901,96 @@ class TraceFilamentsDialog(QDialog):
             self._run(self.session.accept_and_next)
         return
 
+    def _load_measurement_settings(self) -> None:
+        settings = load_manual_measurement_settings(
+            self.session.root, self.session.sample_id
+        )
+        setup = evaluate_manual_measurement_setup(
+            self.session.root,
+            self.session.sample_id,
+            document=self.session.document,
+        )
+        self.edit_spacing.blockSignals(True)
+        self.combo_spacing_unit.blockSignals(True)
+        self.chk_restrict_region.blockSignals(True)
+        self.edit_spacing.setText(
+            "" if settings.spacing_value is None else repr(float(settings.spacing_value))
+        )
+        unit = settings.spacing_unit or SPACING_UNIT_PX
+        index = self.combo_spacing_unit.findData(unit)
+        self.combo_spacing_unit.setCurrentIndex(0 if index < 0 else index)
+        self.chk_restrict_region.setChecked(
+            resolved_restrict_to_analysis_region(
+                settings, region_valid=setup.region_valid
+            )
+        )
+        self.edit_spacing.blockSignals(False)
+        self.combo_spacing_unit.blockSignals(False)
+        self.chk_restrict_region.blockSignals(False)
+
+    def _save_measurement_settings(self, *_args) -> None:
+        text = self.edit_spacing.text().strip()
+        spacing = None
+        if text:
+            try:
+                spacing = float(text)
+            except ValueError:
+                self.lbl_measurement.setText("Spacing must be a positive number.")
+                return
+        unit = str(self.combo_spacing_unit.currentData() or SPACING_UNIT_PX)
+        settings = ManualMeasurementSettings(
+            spacing_value=spacing,
+            spacing_unit=None if spacing is None else unit,
+            restrict_to_analysis_region=bool(self.chk_restrict_region.isChecked()),
+        )
+        try:
+            save_manual_measurement_settings(
+                self.session.root, self.session.sample_id, settings
+            )
+        except Exception as exc:
+            self.lbl_measurement.setText(str(exc))
+            return
+        self._update_measurement_status()
+
+    def _update_measurement_status(self) -> None:
+        setup = evaluate_manual_measurement_setup(
+            self.session.root,
+            self.session.sample_id,
+            document=self.session.document,
+        )
+        if not setup.eligible:
+            self.lbl_measurement.setText(setup.reason or "Manual measurement setup is incomplete.")
+            return
+        try:
+            inputs = build_manual_measurement_run_inputs(
+                self.session.root,
+                self.session.sample_id,
+                source_path=Path(self.session.source_path),
+                source_frame_count=self.session.frame_count,
+                raw_width=self.session.raw_width,
+                raw_height=self.session.raw_height,
+            )
+            freshness = evaluate_manual_measurement_freshness(
+                self.session.root, self.session.sample_id, inputs
+            )
+        except Exception as exc:
+            self.lbl_measurement.setText(str(exc))
+            return
+        if freshness.freshness == FRESHNESS_STALE:
+            self.lbl_measurement.setText("Manual measurements are stale.")
+            return
+        if freshness.freshness != FRESHNESS_CURRENT:
+            self.lbl_measurement.setText(freshness.reason or "Manual measurements unavailable.")
+            return
+        median = freshness.video_median_deg
+        if median is None:
+            self.lbl_measurement.setText("Manual measurements unavailable.")
+            return
+        self.lbl_measurement.setText(f"Manual median {median}°")
+
     def _text_edit_has_focus(self) -> bool:
         widget = self.focusWidget()
-        return isinstance(widget, (QLineEdit, QAbstractSpinBox))
+        return isinstance(widget, (QLineEdit, QAbstractSpinBox, QComboBox))
 
 
 def _point_segment_distance(

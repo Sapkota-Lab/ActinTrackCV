@@ -281,6 +281,20 @@ from actintrack_app.media_capabilities import (
     is_product_media_path,
     media_type_from_sample_row,
 )
+from actintrack_app.manual_measurement_freshness import (
+    evaluate_manual_measurement_freshness,
+)
+from actintrack_app.manual_measurement_run import (
+    ManualMeasurementRunError,
+    build_manual_measurement_run_inputs,
+    compute_and_persist_manual_measurements,
+    evaluate_manual_measurement_setup,
+)
+from actintrack_app.manual_measurement_settings import (
+    preserve_manual_measurement_settings,
+)
+from actintrack_app.manual_trace_decode import VerifiedVideoFrames
+from actintrack_app.manual_track_persistence import load_manual_tracks
 from actintrack_app.metrics_compute import (
     compute_and_persist_video_structural_orientation,
     dispatch_metrics_compute,
@@ -2593,7 +2607,10 @@ class MainWindow(QMainWindow):
         ):
             return True
         freshness = self._video_structural_freshness_for_sample(sample_id)
-        return freshness is not None and freshness.presence == "present"
+        if freshness is not None and freshness.presence == "present":
+            return True
+        manual = self._manual_measurement_freshness_for_sample(sample_id)
+        return manual is not None and manual.presence == "present"
 
     @staticmethod
     def _roi_key_from_rect(roi: Optional[RectROI]) -> tuple[int, int, int, int] | None:
@@ -2820,6 +2837,39 @@ class MainWindow(QMainWindow):
             inputs,
         )
 
+    def _manual_measurement_freshness_for_sample(self, sample_id: str):
+        project_root = self.__dict__.get("_project_root")
+        if not isinstance(project_root, Path):
+            return None
+        path = self._sample_media_path(sample_id)
+        setup = evaluate_manual_measurement_setup(
+            project_root,
+            sample_id,
+            nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+        )
+        if path is None or not setup.eligible:
+            return evaluate_manual_measurement_freshness(
+                project_root,
+                sample_id,
+                None,
+                setup_reason=setup.reason,
+            )
+        reader = VerifiedVideoFrames(path)
+        try:
+            raw_width, raw_height = reader.raw_size
+            inputs = build_manual_measurement_run_inputs(
+                project_root,
+                sample_id,
+                source_path=path,
+                source_frame_count=reader.frame_count,
+                raw_width=raw_width,
+                raw_height=raw_height,
+                nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+            )
+        finally:
+            reader.close()
+        return evaluate_manual_measurement_freshness(project_root, sample_id, inputs)
+
     def _compute_metrics_for_sample(self, sample_id: str) -> str:
         """Dispatch Run Metrics by media capability.
 
@@ -2837,8 +2887,16 @@ class MainWindow(QMainWindow):
             return "unavailable"
         media_type = self._sample_media_type_for_id(sample_id)
         orientation, roi = self._saved_orientation_roi_for_sample(sample_id)
-        if roi is None or orientation is None:
+        manual_tracks_present = False
+        if media_type is SampleMediaType.VIDEO and self._project_root is not None:
+            try:
+                manual_tracks_present = load_manual_tracks(self._project_root, sample_id) is not None
+            except Exception:
+                manual_tracks_present = False
+        if (roi is None or orientation is None) and not manual_tracks_present:
             return "unavailable"
+        if orientation is None:
+            orientation = OrientationState()
 
         previous_timing = self.__dict__.get("_timing")
         params = None
@@ -2846,7 +2904,19 @@ class MainWindow(QMainWindow):
         video_eligibility = None
         if media_type is SampleMediaType.VIDEO:
             video_eligibility = self._video_eligibility_for_sample(sample_id)
-            if not video_eligibility.any_eligible:
+            manual_setup = None
+            if self._project_root is not None:
+                try:
+                    manual_setup = evaluate_manual_measurement_setup(
+                        self._project_root,
+                        sample_id,
+                        nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+                    )
+                except Exception:
+                    manual_setup = None
+            if not video_eligibility.any_eligible and not (
+                manual_tracks_present or (manual_setup is not None and manual_setup.eligible)
+            ):
                 return "unavailable"
             if video_eligibility.motion_eligible:
                 cal = self._scientific_calibration_for_sample(sample_id)
@@ -2855,7 +2925,7 @@ class MainWindow(QMainWindow):
                     confirmed=True,
                 )
                 if not video_timing.is_calibrated_analysis_ready:
-                    if not video_eligibility.structural_eligible:
+                    if not video_eligibility.structural_eligible and not manual_tracks_present:
                         return "unavailable"
                 else:
                     self.__dict__["_timing"] = video_timing
@@ -2863,7 +2933,7 @@ class MainWindow(QMainWindow):
                         params = self._tracking_params_for_sample(sample_id)
                         of_settings = self._optical_flow_settings_for_sample(sample_id)
                     except ValueError:
-                        if not video_eligibility.structural_eligible:
+                        if not video_eligibility.structural_eligible and not manual_tracks_present:
                             self.__dict__["_timing"] = previous_timing
                             self._metric_error_by_sample[sample_id] = True
                             return "error"
@@ -2887,6 +2957,7 @@ class MainWindow(QMainWindow):
             and video_eligibility is not None
             and video_eligibility.structural_eligible
         )
+        run_manual = media_type is SampleMediaType.VIDEO and manual_tracks_present
 
         self._metrics_inflight.add(sample_id)
         self._update_metric_freshness_label()
@@ -2927,14 +2998,17 @@ class MainWindow(QMainWindow):
         cutoff_y_crop = None
         shared_ready = False
         try:
-            valid_mask = self._saved_scientific_valid_mask_for_sample(sample_id, roi)
-            nucleus_xy_px = self._saved_nucleus_xy_crop_local(sample_id, roi)
-            if self._project_root is not None:
-                ann = get_sample_annotation(self._project_root, sample_id)
-                _nucleus, cutoff = scientific_annotations_from_annotation(ann)
-                if cutoff is not None:
-                    cutoff_y_crop = cutoff.to_crop_local(roi)
-            shared_ready = True
+            if roi is not None:
+                valid_mask = self._saved_scientific_valid_mask_for_sample(sample_id, roi)
+                nucleus_xy_px = self._saved_nucleus_xy_crop_local(sample_id, roi)
+                if self._project_root is not None:
+                    ann = get_sample_annotation(self._project_root, sample_id)
+                    _nucleus, cutoff = scientific_annotations_from_annotation(ann)
+                    if cutoff is not None:
+                        cutoff_y_crop = cutoff.to_crop_local(roi)
+                shared_ready = True
+            elif run_motion or run_structural:
+                raise ValueError("Saved crop is required for motion and structural metrics.")
         except Exception as exc:
             had_error = True
             method_errors["setup"] = str(exc)
@@ -3022,14 +3096,50 @@ class MainWindow(QMainWindow):
                     had_error = True
                     structural_failed = True
                     method_errors["structural"] = str(exc)
+            if run_manual:
+                try:
+                    reader = VerifiedVideoFrames(path)
+                    try:
+                        raw_width, raw_height = reader.raw_size
+                        run_inputs = build_manual_measurement_run_inputs(
+                            self._project_root,
+                            sample_id,
+                            source_path=path,
+                            source_frame_count=reader.frame_count,
+                            raw_width=raw_width,
+                            raw_height=raw_height,
+                            nucleus_pending_review=self._sample_nucleus_pending_review(
+                                sample_id
+                            ),
+                        )
+                    finally:
+                        reader.close()
+                    manual = compute_and_persist_manual_measurements(
+                        root=self._project_root,
+                        sample_id=sample_id,
+                        run_id=run_id,
+                        run_inputs=run_inputs,
+                    )
+                    if manual.video.accepted_local_count > 0:
+                        ok_any = True
+                    else:
+                        had_error = True
+                        method_errors["manual"] = (
+                            "Manual measurements unavailable: no accepted local samples."
+                        )
+                except (ManualMeasurementRunError, Exception) as exc:
+                    had_error = True
+                    method_errors["manual"] = str(exc)
         finally:
             self._metrics_inflight.discard(sample_id)
             if sample_id != self._current_sample_id:
                 self.__dict__["_timing"] = previous_timing
 
+        manual_failed = "manual" in method_errors
         partial_failure = bool(
             (run_motion and run_structural and (motion_failed or structural_failed))
             or structural_failed
+            or (manual_failed and ok_any)
         )
         self._metric_error_by_sample[sample_id] = (had_error and not ok_any) or partial_failure
         method_error_store = self.__dict__.setdefault(
@@ -3063,7 +3173,13 @@ class MainWindow(QMainWindow):
             if sid == self._current_sample_id:
                 self._update_metric_freshness_label()
             return "running"
-        if not self._sample_has_valid_data_and_roi(sid):
+        manual_ready = False
+        if self._sample_media_type_for_id(sid) is SampleMediaType.VIDEO and self._project_root:
+            try:
+                manual_ready = load_manual_tracks(self._project_root, sid) is not None
+            except Exception:
+                manual_ready = False
+        if not self._sample_has_valid_data_and_roi(sid) and not manual_ready:
             media = self._sample_media_type_for_id(sid)
             if media is SampleMediaType.IMAGE:
                 message = (
@@ -3083,7 +3199,7 @@ class MainWindow(QMainWindow):
         if sid == self._current_sample_id:
             snap = self._workflow_snapshot_for_current()
             reason = snap.run_metrics_block_reason()
-            if reason is not None:
+            if reason is not None and not manual_ready:
                 if show_dialog_on_block:
                     gui_dialogs.warning(self, "Run Metrics", reason)
                 self._sync_workflow_controls()
@@ -3091,7 +3207,7 @@ class MainWindow(QMainWindow):
         else:
             # Non-current samples: CellRegion + cutoff + media-specific gates.
             project_root = self.__dict__.get("_project_root")
-            if project_root is not None:
+            if project_root is not None and not manual_ready:
                 ann = get_sample_annotation(project_root, sid)
                 if cell_region_from_sample_annotation(ann) is None:
                     return "unavailable"
@@ -4844,7 +4960,7 @@ class MainWindow(QMainWindow):
             if ann_src.startswith("auto_suggested")
             else "manual_rectangle"
         )
-        return build_sample_annotation(
+        ann = build_sample_annotation(
             sample_id=str(self._current_sample["sample_id"]),
             group=str(self._current_sample["group"]),
             batch_name=str(self._current_sample.get("batch_name", "")),
@@ -4880,6 +4996,12 @@ class MainWindow(QMainWindow):
                 self.__dict__.get("_cell_boundary_sensitivity")
             ),
         )
+        previous = None
+        if self._project_root is not None and self._current_sample is not None:
+            previous = get_sample_annotation(
+                self._project_root, str(self._current_sample["sample_id"])
+            )
+        return preserve_manual_measurement_settings(ann, previous)
 
     def _process_kwargs_from_sample(self) -> dict[str, Any]:
         assert self._current_sample is not None
