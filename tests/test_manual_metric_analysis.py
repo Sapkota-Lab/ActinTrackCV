@@ -155,6 +155,32 @@ class ManualMetricMappingTests(unittest.TestCase):
         self.assertGreater(int(painted[30, 30, 2]), 0)
         self.assertEqual(int(painted[19, 19].sum()), 0)
 
+    def test_renderer_keeps_five_pixel_sample_gaps_visible_on_small_crops(self) -> None:
+        from actintrack_app.manual_metric_analysis import MappedManualSample, ManualMetricFrameView
+        from actintrack_app.manual_metric_analysis_render import mark_metrics_for_frame
+
+        frame = np.zeros((32, 48, 3), dtype=np.uint8)
+        view = ManualMetricFrameView(
+            source_frame_index=0,
+            decoded=True,
+            empty_reason="",
+            median_deg=12.0,
+            accepted_count=2,
+            scope_label="Image",
+            samples=(
+                MappedManualSample("a", 0, 10.0, 16.0, (1.0, 0.0), "#ff0000"),
+                MappedManualSample("a", 1, 15.0, 16.0, (1.0, 0.0), "#ff0000"),
+            ),
+        )
+        radius, tick_half = mark_metrics_for_frame(32, 48)
+        self.assertEqual(radius, 1)
+        self.assertLessEqual(tick_half, 1.0)
+        painted = render_manual_metric_overlay(frame, view)
+        self.assertGreater(int(painted[16, 10, 2]), 200)
+        self.assertGreater(int(painted[16, 15, 2]), 200)
+        self.assertLess(int(painted[16, 12, 2]), 40)
+        self.assertLess(int(painted[16, 13, 2]), 40)
+
 
 class ManualMetricAnalysisGuiTests(unittest.TestCase):
     @classmethod
@@ -282,6 +308,13 @@ class ManualMetricAnalysisGuiTests(unittest.TestCase):
             self.assertFalse(hasattr(window, "lbl_manual_metric_color"))
             self.assertTrue(window.combo_manual_metric_filament.itemIcon(0).isNull())
             self.assertFalse(window.combo_manual_metric_filament.itemIcon(1).isNull())
+            for label in (
+                window.lbl_manual_metric_scope,
+                window.lbl_manual_metric_median,
+                window.lbl_manual_metric_count,
+                window.lbl_manual_metric_reason,
+            ):
+                self.assertIn("#9da5b4", label.styleSheet().lower())
             session = window._metric_analysis_session
             self.assertIsNotNone(session)
             assert session is not None
