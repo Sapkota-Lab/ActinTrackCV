@@ -126,6 +126,17 @@ def add_track(
     return track
 
 
+def delete_track(document: ManualTrackDocument, track_id: str) -> ManualTrack:
+    """Remove one filament and all of its frame decisions as a single undo step."""
+    if document.drafts:
+        raise ManualTrackError("Unfinished edits must be confirmed or cleared first.")
+    track = get_track(document, track_id)
+    _push_undo(document)
+    document.tracks = [item for item in document.tracks if item.track_id != track_id]
+    document.drafts.pop(track_id, None)
+    return track
+
+
 def rename_track(document: ManualTrackDocument, track_id: str, name: str) -> ManualTrack:
     track = get_track(document, track_id)
     text = _require_text(name, label="name")

@@ -948,6 +948,7 @@ class TraceFilamentsDialog(QDialog):
         act_rename = menu.addAction("Rename…")
         act_edit = menu.addAction("Edit Trace")
         act_redraw = menu.addAction("Redraw Entire Trace")
+        act_delete = menu.addAction("Delete Filament…")
         act_rename.setEnabled(not self.session.unfinished)
         act_edit.setEnabled(
             (not editing) and (not finished) and (not missing)
@@ -955,6 +956,7 @@ class TraceFilamentsDialog(QDialog):
         act_redraw.setEnabled(
             editing or (missing and not finished)
         )
+        act_delete.setEnabled(not self.session.unfinished)
         chosen = menu.exec(self.list_tracks.mapToGlobal(pos))
         if chosen is act_rename:
             self._rename_clicked_track()
@@ -962,6 +964,8 @@ class TraceFilamentsDialog(QDialog):
             self._begin_or_confirm_guide()
         elif chosen is act_redraw:
             self._run(self.session.redraw)
+        elif chosen is act_delete:
+            self._delete_clicked_track()
 
     def _rename_clicked_track(self) -> None:
         current = ""
@@ -979,6 +983,42 @@ class TraceFilamentsDialog(QDialog):
         if not cleaned:
             return
         self._run(lambda: self.session.rename_selected(cleaned))
+
+    def _delete_clicked_track(self) -> None:
+        if self.session.unfinished:
+            QMessageBox.warning(
+                self,
+                "Trace Filaments",
+                "Finish or cancel the unfinished trace before continuing.",
+            )
+            return
+        track_id = self.session.selected_track_id
+        name = ""
+        if track_id is not None:
+            for track in self.session.document.tracks:
+                if track.track_id == track_id:
+                    name = track.name
+                    break
+        if not name:
+            return
+        if not self._confirm_delete_filament(name):
+            return
+        self._run(self.session.delete_selected)
+
+    def _confirm_delete_filament(self, name: str) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Delete Filament")
+        box.setText(f'Delete filament "{name}"?')
+        box.setInformativeText(
+            "This deletes the entire track across all frames."
+        )
+        delete_btn = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
+        cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() is delete_btn
 
     def _recolor(self) -> None:
         color = QColorDialog.getColor(parent=self)

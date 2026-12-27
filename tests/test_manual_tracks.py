@@ -31,6 +31,7 @@ from actintrack_app.manual_tracks import (
     accept_unchanged,
     add_track,
     confirm_frame,
+    delete_track,
     finish_track,
     frame_status,
     get_track,
@@ -501,3 +502,30 @@ class ManualTrackPersistenceTests(unittest.TestCase):
             path.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaises(ManualTrackDraftCorruptError):
                 load_manual_tracks(root, "sample_1")
+
+    def test_delete_track_removes_all_frames_as_one_undo(self) -> None:
+        document = _document()
+        _started_track(document, start_frame=0, track_id="trk_a")
+        add_track(
+            document,
+            track_id="trk_b",
+            name="Filament B",
+            color="#112233",
+            start_frame=0,
+        )
+        confirm_frame(document, "trk_a", 0, POINTS_A)
+        confirm_frame(document, "trk_a", 1, POINTS_B)
+        confirm_frame(document, "trk_b", 0, POINTS_C)
+        deleted = delete_track(document, "trk_a")
+        self.assertEqual(deleted.track_id, "trk_a")
+        self.assertEqual([track.track_id for track in document.tracks], ["trk_b"])
+        self.assertEqual(stored_decision(get_track(document, "trk_b"), 0).points, POINTS_C)
+        undo(document)
+        restored = get_track(document, "trk_a")
+        self.assertEqual(stored_decision(restored, 0).points, POINTS_A)
+        self.assertEqual(stored_decision(restored, 1).points, POINTS_B)
+        self.assertEqual([track.track_id for track in document.tracks], ["trk_a", "trk_b"])
+        set_draft(document, "trk_b", 1, POINTS_C)
+        with self.assertRaises(ManualTrackError):
+            delete_track(document, "trk_b")
+        self.assertEqual(len(document.tracks), 2)

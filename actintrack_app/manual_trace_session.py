@@ -27,6 +27,7 @@ from actintrack_app.manual_tracks import (
     accept_and_next,
     add_track,
     confirm_frame,
+    delete_track,
     finish_track,
     frame_status,
     get_track,
@@ -187,6 +188,21 @@ class ManualTraceSession:
     def rename_selected(self, name: str) -> None:
         track = self._require_selected()
         rename_track(self.document, track.track_id, name)
+        self._persist()
+
+    def delete_selected(self) -> None:
+        self._require_no_unfinished()
+        track = self._require_selected()
+        ids = [item.track_id for item in self.document.tracks]
+        index = ids.index(track.track_id)
+        delete_track(self.document, track.track_id)
+        remaining = self.document.tracks
+        if not remaining:
+            self.selected_track_id = None
+        elif index < len(remaining):
+            self.selected_track_id = remaining[index].track_id
+        else:
+            self.selected_track_id = remaining[-1].track_id
         self._persist()
 
     def recolor_selected(self, color: str) -> None:
