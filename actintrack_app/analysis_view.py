@@ -7,21 +7,26 @@ from typing import Any, Optional
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
-    QComboBox,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMenu,
     QPushButton,
-    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QTabBar,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from actintrack_app.analysis_header import (
+    GroupedAnalysisHeader,
+    measurement_header_groups,
+)
 from actintrack_app.analysis_service import (
     AnalysisReport,
     BreedComparisonRow,
@@ -29,6 +34,8 @@ from actintrack_app.analysis_service import (
     SampleAnalysisRow,
 )
 from actintrack_app.gui_styles import (
+    apply_analysis_tab_bar_style,
+    apply_analysis_table_style,
     apply_hint_italic_style,
     apply_panel_inner_margins,
 )
@@ -43,6 +50,11 @@ ORIENTATION_COLUMN_TOOLTIP = (
 SAMPLE_ORIENTATION_TOOLTIP = "Median of contributing angles."
 ALL_CONDITION_GROUPS_LABEL = "All Condition Groups"
 ALL_CONDITION_GROUPS_ID = ""
+ANALYSIS_TAB_CONDITION_GROUPS = "Condition Groups"
+ANALYSIS_TAB_SAMPLE_DETAILS = "Sample Details"
+ANALYSIS_TAB_COMPARISON = "Comparison"
+SAMPLE_NAME_MAX_WIDTH = 220
+SAMPLE_NAME_COLUMN = 1
 
 PRIMARY_SUMMARY_HEADERS = [
     "Condition Group",
@@ -155,6 +167,10 @@ def _set_table_cell(
             item.setData(Qt.ItemDataRole.UserRole, sort_value)
         else:
             item.setData(Qt.ItemDataRole.UserRole, float("-inf"))
+    else:
+        item.setTextAlignment(
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        )
     if tooltip:
         item.setToolTip(tooltip)
     table.setItem(row, col, item)
@@ -184,21 +200,27 @@ class AnalysisViewWidget(QWidget):
         self.lbl_empty.hide()
         layout.addWidget(self.lbl_empty)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        body = QWidget()
-        body_layout = QVBoxLayout(body)
+        self._tab_bar = QTabBar()
+        apply_analysis_tab_bar_style(self._tab_bar)
+        self._tab_bar.setExpanding(False)
+        self._tab_bar.setDrawBase(False)
+        self._tab_bar.addTab(ANALYSIS_TAB_CONDITION_GROUPS)
+        self._tab_bar.addTab(ANALYSIS_TAB_SAMPLE_DETAILS)
+        self._tab_bar.addTab(ANALYSIS_TAB_COMPARISON)
+        layout.addWidget(self._tab_bar)
 
-        self.tbl_breed_summary = self._make_table(PRIMARY_SUMMARY_HEADERS)
+        self.tbl_breed_summary = self._make_table(
+            PRIMARY_SUMMARY_HEADERS,
+            measurement_header_groups(("Condition Group", "Samples")),
+        )
         self._set_orientation_header_tooltip(
             self.tbl_breed_summary, PRIMARY_SUMMARY_HEADERS
         )
-        body_layout.addWidget(
-            self._wrap_group("Condition Group Summary", self.tbl_breed_summary)
-        )
 
-        self.tbl_sample_details = self._make_table(SAMPLE_DETAIL_HEADERS)
+        self.tbl_sample_details = self._make_table(
+            SAMPLE_DETAIL_HEADERS,
+            measurement_header_groups(("Condition Group", "Sample", "Status")),
+        )
         self._set_orientation_header_tooltip(
             self.tbl_sample_details, SAMPLE_DETAIL_HEADERS
         )
@@ -216,25 +238,26 @@ class AnalysisViewWidget(QWidget):
         sample_header.setToolTip(
             "Right-click Condition Group to filter Sample Details."
         )
-        self.combo_sample_group_filter = QComboBox()
-        self.combo_sample_group_filter.setMinimumWidth(180)
-        self.combo_sample_group_filter.setToolTip(
-            "Show Sample Details for one condition group, or all groups."
-        )
-        self.combo_sample_group_filter.currentIndexChanged.connect(
-            self._on_sample_group_filter_changed
-        )
         self._sample_group_filter_id = ALL_CONDITION_GROUPS_ID
-        self._updating_sample_group_filter = False
+        self._sample_group_filter_choices: list[tuple[str, str]] = [
+            (ALL_CONDITION_GROUPS_LABEL, ALL_CONDITION_GROUPS_ID)
+        ]
         self._sample_detail_rows: list[SampleAnalysisRow] = []
         self._report_sample_details: list[SampleAnalysisRow] = []
-        body_layout.addWidget(self._wrap_sample_details_group())
 
-        self.tbl_comparison = self._make_table(COMPARISON_HEADERS)
-        self._set_orientation_header_tooltip(self.tbl_comparison, COMPARISON_HEADERS)
-        body_layout.addWidget(
-            self._wrap_group("Condition Group Comparison", self.tbl_comparison)
+        self.tbl_comparison = self._make_table(
+            COMPARISON_HEADERS,
+            measurement_header_groups(("Rank", "Condition Group")),
         )
+        self._set_orientation_header_tooltip(self.tbl_comparison, COMPARISON_HEADERS)
+
+        self._view_stack = QStackedWidget()
+        self._view_stack.addWidget(self._wrap_table_page(self.tbl_breed_summary))
+        self._view_stack.addWidget(self._wrap_table_page(self.tbl_sample_details))
+        self._view_stack.addWidget(self._wrap_table_page(self.tbl_comparison))
+        self._tab_bar.currentChanged.connect(self._view_stack.setCurrentIndex)
+        self._tab_bar.setCurrentIndex(0)
+        layout.addWidget(self._view_stack, stretch=1)
 
         self.chk_show_historical = QCheckBox(
             "Show historical image-direction metrics"
@@ -244,63 +267,56 @@ class AnalysisViewWidget(QWidget):
             "Image-Y downward / net-Y optical-flow metrics. These are not "
             "nucleus-relative and are not the current primary comparison."
         )
-        body_layout.addWidget(self.chk_show_historical)
+        layout.addWidget(self.chk_show_historical)
 
         self.historical_host = QWidget()
         historical_layout = QVBoxLayout(self.historical_host)
         historical_layout.setContentsMargins(0, 0, 0, 0)
-        self.tbl_historical_summary = self._make_table(HISTORICAL_SUMMARY_HEADERS)
+        historical_layout.setSpacing(6)
         historical_layout.addWidget(
-            self._wrap_group(
-                "Historical image-direction metrics — condition groups",
-                self.tbl_historical_summary,
-            )
+            QLabel("Historical image-direction metrics — condition groups")
+        )
+        self.tbl_historical_summary = self._make_table(HISTORICAL_SUMMARY_HEADERS)
+        self.tbl_historical_summary.setMaximumHeight(160)
+        historical_layout.addWidget(self.tbl_historical_summary)
+        historical_layout.addWidget(
+            QLabel("Historical image-direction metrics — samples")
         )
         self.tbl_historical_samples = self._make_table(HISTORICAL_SAMPLE_HEADERS)
-        historical_layout.addWidget(
-            self._wrap_group(
-                "Historical image-direction metrics — samples",
-                self.tbl_historical_samples,
-            )
-        )
+        self.tbl_historical_samples.setMaximumHeight(160)
+        historical_layout.addWidget(self.tbl_historical_samples)
         self.historical_host.hide()
         self.chk_show_historical.toggled.connect(self.historical_host.setVisible)
-        body_layout.addWidget(self.historical_host)
+        layout.addWidget(self.historical_host)
+        self._refresh_sample_group_filter_choices([])
 
-        body_layout.addStretch()
-        scroll.setWidget(body)
-        layout.addWidget(scroll, stretch=1)
-        self._populate_sample_group_filter([])
+    def attach_navigation_buttons(
+        self,
+        refresh_button: QPushButton,
+        return_button: QPushButton,
+    ) -> None:
+        """Place Return to Samples on the left and Refresh Analysis on the right."""
+        while self._nav_layout.count():
+            item = self._nav_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+        self._nav_layout.addWidget(return_button)
+        self._nav_layout.addStretch()
+        self._nav_layout.addWidget(refresh_button)
 
-    def attach_navigation_buttons(self, *buttons: QPushButton) -> None:
-        """Place Analysis navigation controls in the former hint band."""
-        stretch = self._nav_layout.takeAt(self._nav_layout.count() - 1)
-        for button in buttons:
-            self._nav_layout.addWidget(button)
-        if stretch is not None:
-            self._nav_layout.addItem(stretch)
-        else:
-            self._nav_layout.addStretch()
+    def current_analysis_tab(self) -> int:
+        return int(self._tab_bar.currentIndex())
 
-    def _wrap_sample_details_group(self) -> QGroupBox:
-        box = QGroupBox()
-        box_layout = QVBoxLayout(box)
-        heading_row = QHBoxLayout()
-        heading_row.setContentsMargins(0, 0, 0, 0)
-        heading = QLabel("Sample Details")
-        heading_row.addWidget(heading)
-        heading_row.addStretch()
-        heading_row.addWidget(self.combo_sample_group_filter)
-        box_layout.addLayout(heading_row)
-        box_layout.addWidget(self.tbl_sample_details)
-        return box
+    def set_analysis_tab(self, index: int) -> None:
+        self._tab_bar.setCurrentIndex(int(index))
 
-    @staticmethod
-    def _wrap_group(title: str, table: QTableWidget) -> QGroupBox:
-        box = QGroupBox(title)
-        box_layout = QVBoxLayout(box)
-        box_layout.addWidget(table)
-        return box
+    def _wrap_table_page(self, table: QTableWidget) -> QWidget:
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.addWidget(table, stretch=1)
+        return page
 
     @staticmethod
     def _set_orientation_header_tooltip(
@@ -314,19 +330,94 @@ class AnalysisViewWidget(QWidget):
             item.setToolTip(ORIENTATION_COLUMN_TOOLTIP)
 
     @staticmethod
-    def _make_table(headers: list[str]) -> QTableWidget:
+    def _make_table(
+        headers: list[str],
+        groups=None,
+    ) -> QTableWidget:
         table = QTableWidget(0, len(headers))
+        if groups is not None:
+            table.setHorizontalHeader(GroupedAnalysisHeader(groups, table))
         table.setHorizontalHeaderLabels(headers)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.setAlternatingRowColors(True)
         table.setSortingEnabled(False)
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setStretchLastSection(False)
-        table.verticalHeader().setVisible(False)
         table.setWordWrap(False)
+        table.setFrameShape(QTableWidget.Shape.NoFrame)
+        table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        table.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding,
+        )
+        apply_analysis_table_style(table)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(56)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(24)
         return table
+
+    @staticmethod
+    def _content_column_width(table: QTableWidget, column: int) -> int:
+        metrics = table.fontMetrics()
+        width = 0
+        for row in range(table.rowCount()):
+            item = table.item(row, column)
+            if item is None:
+                continue
+            for line in item.text().splitlines() or [""]:
+                width = max(width, metrics.horizontalAdvance(line))
+        return width + 24
+
+    @classmethod
+    def _fit_table_columns(cls, table: QTableWidget, *, sample_name_column: int | None = None) -> None:
+        for column in range(table.columnCount()):
+            table.setColumnWidth(column, max(56, cls._content_column_width(table, column)))
+        header = table.horizontalHeader()
+        if isinstance(header, GroupedAnalysisHeader):
+            metrics = header.fontMetrics()
+            for group in header.groups():
+                if group.standalone:
+                    needed = metrics.horizontalAdvance(group.title) + 20
+                    table.setColumnWidth(
+                        group.start,
+                        max(table.columnWidth(group.start), needed),
+                    )
+                    continue
+                widths: list[int] = []
+                columns = list(group.columns)
+                for offset, column in enumerate(columns):
+                    unit = (
+                        group.sublabels[offset]
+                        if offset < len(group.sublabels)
+                        else ""
+                    )
+                    widths.append(
+                        max(
+                            table.columnWidth(column),
+                            metrics.horizontalAdvance(unit) + 32,
+                            table.fontMetrics().horizontalAdvance("0.0000") + 28,
+                            76,
+                        )
+                    )
+                parent_needed = metrics.horizontalAdvance(group.title) + 24
+                shortfall = parent_needed - sum(widths)
+                if shortfall > 0 and widths:
+                    share, remainder = divmod(shortfall, len(widths))
+                    widths = [
+                        width + share + (1 if index < remainder else 0)
+                        for index, width in enumerate(widths)
+                    ]
+                for column, width in zip(columns, widths):
+                    table.setColumnWidth(column, width)
+        if sample_name_column is None:
+            return
+        width = table.columnWidth(sample_name_column)
+        if width > SAMPLE_NAME_MAX_WIDTH:
+            table.setColumnWidth(sample_name_column, SAMPLE_NAME_MAX_WIDTH)
 
     def refresh(self, report: AnalysisReport) -> None:
         if report.empty_message:
@@ -337,21 +428,19 @@ class AnalysisViewWidget(QWidget):
 
         self._fill_breed_summary(report.breed_summaries)
         self._report_sample_details = list(report.sample_details)
-        self._populate_sample_group_filter(report.breed_summaries)
+        self._refresh_sample_group_filter_choices(report.breed_summaries)
         self._fill_sample_details(self._filtered_sample_details())
         self._fill_comparison(report.breed_comparisons)
         self._fill_historical_summary(report.breed_summaries)
         self._fill_historical_samples(report.sample_details)
 
-    def _populate_sample_group_filter(
+    def _refresh_sample_group_filter_choices(
         self, summaries: list[BreedSummaryRow]
     ) -> None:
         previous = self._sample_group_filter_id
-        self._updating_sample_group_filter = True
-        self.combo_sample_group_filter.clear()
-        self.combo_sample_group_filter.addItem(
-            ALL_CONDITION_GROUPS_LABEL, ALL_CONDITION_GROUPS_ID
-        )
+        choices: list[tuple[str, str]] = [
+            (ALL_CONDITION_GROUPS_LABEL, ALL_CONDITION_GROUPS_ID)
+        ]
         known_ids: set[str] = set()
         for row in summaries:
             group_id = str(row.condition_group_id or "").strip()
@@ -359,34 +448,23 @@ class AnalysisViewWidget(QWidget):
             if not group_id or group_id in known_ids:
                 continue
             known_ids.add(group_id)
-            self.combo_sample_group_filter.addItem(label, group_id)
-        restore_index = 0
-        if previous:
-            found = self.combo_sample_group_filter.findData(previous)
-            if found >= 0:
-                restore_index = found
-            else:
-                previous = ALL_CONDITION_GROUPS_ID
+            choices.append((label, group_id))
+        if previous and previous not in known_ids:
+            previous = ALL_CONDITION_GROUPS_ID
         self._sample_group_filter_id = previous
-        self.combo_sample_group_filter.setCurrentIndex(restore_index)
-        self._updating_sample_group_filter = False
+        self._sample_group_filter_choices = choices
 
     def apply_sample_group_filter(
         self, group_id: str, *, refill: bool = True
     ) -> None:
         """Apply the Sample Details filter from the shared condition-group state."""
         requested = str(group_id or "").strip()
-        found = self.combo_sample_group_filter.findData(requested)
-        if requested and found < 0:
+        known_ids = {
+            choice_id for _label, choice_id in self._sample_group_filter_choices
+        }
+        if requested and requested not in known_ids:
             requested = ALL_CONDITION_GROUPS_ID
-            found = 0
-        elif not requested:
-            found = 0
         self._sample_group_filter_id = requested
-        self._updating_sample_group_filter = True
-        if found >= 0:
-            self.combo_sample_group_filter.setCurrentIndex(found)
-        self._updating_sample_group_filter = False
         if refill:
             self._fill_sample_details(self._filtered_sample_details())
 
@@ -400,23 +478,11 @@ class AnalysisViewWidget(QWidget):
             if str(row.condition_group_id or "").strip() == group_id
         ]
 
-    def _on_sample_group_filter_changed(self, _index: int = 0) -> None:
-        if self._updating_sample_group_filter:
-            return
-        data = self.combo_sample_group_filter.currentData()
-        self.apply_sample_group_filter(str(data or "").strip())
-
     def build_sample_group_header_menu(self) -> QMenu:
         """Native filter menu for the Sample Details Condition Group header."""
         menu = QMenu(self)
         current = str(self._sample_group_filter_id or "").strip()
-        choices = [
-            (
-                self.combo_sample_group_filter.itemText(index),
-                str(self.combo_sample_group_filter.itemData(index) or "").strip(),
-            )
-            for index in range(self.combo_sample_group_filter.count())
-        ]
+        choices = list(self._sample_group_filter_choices)
         if not choices:
             choices = [(ALL_CONDITION_GROUPS_LABEL, ALL_CONDITION_GROUPS_ID)]
         for label, group_id in choices:
@@ -515,6 +581,7 @@ class AnalysisViewWidget(QWidget):
                     tooltip=tooltip,
                 )
         table.resizeRowsToContents()
+        self._fit_table_columns(table)
         header = table.horizontalHeader()
         header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         table.setSortingEnabled(True)
@@ -536,7 +603,7 @@ class AnalysisViewWidget(QWidget):
             values: list[tuple[str, Any, bool, str]] = [
                 (row.breed, row.breed, False, ""),
                 (row.sample_label, row.sample_label, False, sample_tip),
-                (row.status, row.status, False, ""),
+                (row.status, row.status, False, row.status),
                 (
                     _fmt_float(m.general_movement_px_per_frame),
                     m.general_movement_px_per_frame,
@@ -607,6 +674,7 @@ class AnalysisViewWidget(QWidget):
                     },
                 )
         table.resizeRowsToContents()
+        self._fit_table_columns(table, sample_name_column=SAMPLE_NAME_COLUMN)
         header = table.horizontalHeader()
         header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         table.setSortingEnabled(True)
@@ -717,6 +785,7 @@ class AnalysisViewWidget(QWidget):
                     tooltip=tooltip,
                 )
         table.resizeRowsToContents()
+        self._fit_table_columns(table)
         header = table.horizontalHeader()
         header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         table.setSortingEnabled(True)
@@ -755,6 +824,7 @@ class AnalysisViewWidget(QWidget):
                     table, r, c, text, sort_value=sort_value, numeric=numeric
                 )
         table.resizeRowsToContents()
+        self._fit_table_columns(table)
         header = table.horizontalHeader()
         header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         table.setSortingEnabled(True)
@@ -782,6 +852,7 @@ class AnalysisViewWidget(QWidget):
                     table, r, c, text, sort_value=sort_value, numeric=numeric
                 )
         table.resizeRowsToContents()
+        self._fit_table_columns(table, sample_name_column=SAMPLE_NAME_COLUMN)
         header = table.horizontalHeader()
         header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         table.setSortingEnabled(True)

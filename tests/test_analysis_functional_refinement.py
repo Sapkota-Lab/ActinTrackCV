@@ -489,28 +489,29 @@ class AnalysisViewFilterAndColumnsTests(unittest.TestCase):
         self.assertEqual(self.widget.tbl_sample_details.item(row, 8).text(), "0.0500")
 
     def test_condition_group_filter_only_changes_sample_details(self) -> None:
+        self.assertFalse(hasattr(self.widget, "combo_sample_group_filter"))
+        labels = [
+            action.text()
+            for action in self.widget.build_sample_group_header_menu().actions()
+        ]
         self.assertEqual(
-            self.widget.combo_sample_group_filter.itemText(0),
-            ALL_CONDITION_GROUPS_LABEL,
+            labels,
+            [ALL_CONDITION_GROUPS_LABEL, "Control", "Mutant"],
         )
         self.assertEqual(self.widget.tbl_sample_details.rowCount(), 2)
         summary_before = self.widget.tbl_breed_summary.rowCount()
-        index = self.widget.combo_sample_group_filter.findData("cg_mutant")
-        self.widget.combo_sample_group_filter.setCurrentIndex(index)
+        self.widget.apply_sample_group_filter("cg_mutant")
         self.assertEqual(self.widget.tbl_sample_details.rowCount(), 1)
         self.assertEqual(
             self.widget.tbl_sample_details.item(0, 1).text(), "mutant_clip.mp4"
         )
         self.assertEqual(self.widget.tbl_breed_summary.rowCount(), summary_before)
         self.widget.refresh(self.report)
-        self.assertEqual(
-            self.widget.combo_sample_group_filter.currentData(), "cg_mutant"
-        )
+        self.assertEqual(self.widget._sample_group_filter_id, "cg_mutant")
         self.assertEqual(self.widget.tbl_sample_details.rowCount(), 1)
 
     def test_refresh_drops_filter_when_group_disappears(self) -> None:
-        index = self.widget.combo_sample_group_filter.findData("cg_mutant")
-        self.widget.combo_sample_group_filter.setCurrentIndex(index)
+        self.widget.apply_sample_group_filter("cg_mutant")
         from actintrack_app.analysis_service import AnalysisReport
 
         remaining = AnalysisReport(
@@ -519,9 +520,7 @@ class AnalysisViewFilterAndColumnsTests(unittest.TestCase):
             breed_comparisons=[],
         )
         self.widget.refresh(remaining)
-        self.assertEqual(
-            self.widget.combo_sample_group_filter.currentData(), ""
-        )
+        self.assertEqual(self.widget._sample_group_filter_id, "")
         self.assertEqual(self.widget.tbl_sample_details.rowCount(), 1)
 
     def test_missing_px_cells_stay_unavailable(self) -> None:
@@ -566,9 +565,6 @@ class AnalysisViewFilterAndColumnsTests(unittest.TestCase):
         mutant = next(action for action in menu.actions() if action.text() == "Mutant")
         mutant.trigger()
         self.assertEqual(self.widget._sample_group_filter_id, "cg_mutant")
-        self.assertEqual(
-            self.widget.combo_sample_group_filter.currentData(), "cg_mutant"
-        )
         self.assertEqual(self.widget.tbl_sample_details.rowCount(), 1)
         self.assertEqual(
             self.widget.tbl_sample_details.item(0, 1).text(), "mutant_clip.mp4"
@@ -580,12 +576,11 @@ class AnalysisViewFilterAndColumnsTests(unittest.TestCase):
         checked = [action.text() for action in synced.actions() if action.isChecked()]
         self.assertEqual(checked, ["Mutant"])
 
-        index = self.widget.combo_sample_group_filter.findData("cg_control")
-        self.widget.combo_sample_group_filter.setCurrentIndex(index)
+        self.widget.apply_sample_group_filter("cg_control")
         self.assertEqual(self.widget._sample_group_filter_id, "cg_control")
-        after_dropdown = self.widget.build_sample_group_header_menu()
+        after_control = self.widget.build_sample_group_header_menu()
         checked = [
-            action.text() for action in after_dropdown.actions() if action.isChecked()
+            action.text() for action in after_control.actions() if action.isChecked()
         ]
         self.assertEqual(checked, ["Control"])
         self.assertEqual(self.widget.tbl_sample_details.rowCount(), 1)
@@ -600,7 +595,6 @@ class AnalysisViewFilterAndColumnsTests(unittest.TestCase):
         )
         clear.trigger()
         self.assertEqual(self.widget._sample_group_filter_id, "")
-        self.assertEqual(self.widget.combo_sample_group_filter.currentData(), "")
         self.assertEqual(self.widget.tbl_sample_details.rowCount(), 2)
 
     def test_header_filter_preserves_sorting_and_refresh(self) -> None:
@@ -613,9 +607,7 @@ class AnalysisViewFilterAndColumnsTests(unittest.TestCase):
 
         self.widget.apply_sample_group_filter("cg_control")
         self.widget.refresh(self.report)
-        self.assertEqual(
-            self.widget.combo_sample_group_filter.currentData(), "cg_control"
-        )
+        self.assertEqual(self.widget._sample_group_filter_id, "cg_control")
         self.assertEqual(self.widget.tbl_sample_details.rowCount(), 1)
         self.widget.tbl_sample_details.sortItems(1, Qt.SortOrder.AscendingOrder)
         self.assertEqual(

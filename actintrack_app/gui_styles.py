@@ -40,6 +40,8 @@ EXPLORER_ROOT_ROW_OBJECT_NAME = "explorerRootRow"
 EXPLORER_ROOT_PATH_OBJECT_NAME = "explorerRootPath"
 ROI_PREVIEW_PANEL_OBJECT_NAME = "roiPreviewPanel"
 INSPECTOR_SCROLL_OBJECT_NAME = "inspectorScroll"
+ANALYSIS_TABLE_OBJECT_NAME = "analysisTable"
+ANALYSIS_TAB_BAR_OBJECT_NAME = "analysisTabBar"
 WORKSPACE_PREVIEW_PANEL_OBJECT_NAME = "workspacePreviewPanel"
 WORKBENCH_ACTION_BUTTON_OBJECT_NAME = "workbenchActionButton"
 WORKBENCH_PLAYBACK_BUTTON_OBJECT_NAME = "workbenchPlaybackButton"
@@ -545,6 +547,88 @@ STYLE_INSPECTOR_SCROLL = (
     "  background: none;"
     "}"
 )
+ANALYSIS_SCROLLBAR_WIDTH = INSPECTOR_SCROLLBAR_WIDTH
+STYLE_ANALYSIS_TABLE = (
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} {{"
+    f"  background-color: {COLOR_WORKSPACE_BACKGROUND};"
+    f"  alternate-background-color: {COLOR_CONTROL_BACKGROUND};"
+    f"  color: {COLOR_FIELD_TEXT};"
+    f"  gridline-color: {COLOR_WORKSPACE_DIVIDER};"
+    f"  selection-background-color: {COLOR_EXPLORER_SELECTION};"
+    f"  selection-color: {COLOR_EXPLORER_SELECTION_TEXT};"
+    "  border: none;"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME}::item {{"
+    "  padding: 2px 6px;"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar:vertical {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_TRACK};"
+    f"  width: {ANALYSIS_SCROLLBAR_WIDTH}px;"
+    "  margin: 0;"
+    "  border: none;"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::handle:vertical {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_HANDLE};"
+    "  min-height: 24px;"
+    "  border-radius: 3px;"
+    "  margin: 1px;"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::handle:vertical:hover {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_HANDLE_HOVER};"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar:horizontal {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_TRACK};"
+    f"  height: {ANALYSIS_SCROLLBAR_WIDTH}px;"
+    "  margin: 0;"
+    "  border: none;"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::handle:horizontal {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_HANDLE};"
+    "  min-width: 24px;"
+    "  border-radius: 3px;"
+    "  margin: 1px;"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::handle:horizontal:hover {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_HANDLE_HOVER};"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::add-line:vertical,"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::sub-line:vertical,"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::add-line:horizontal,"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::sub-line:horizontal {{"
+    "  height: 0px;"
+    "  width: 0px;"
+    "  background: none;"
+    "  border: none;"
+    "}"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::add-page:vertical,"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::sub-page:vertical,"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::add-page:horizontal,"
+    f"QTableWidget#{ANALYSIS_TABLE_OBJECT_NAME} QScrollBar::sub-page:horizontal {{"
+    "  background: none;"
+    "}"
+)
+STYLE_ANALYSIS_TAB_BAR = (
+    f"QTabBar#{ANALYSIS_TAB_BAR_OBJECT_NAME} {{"
+    "  background: transparent;"
+    "  border: none;"
+    "}"
+    f"QTabBar#{ANALYSIS_TAB_BAR_OBJECT_NAME}::tab {{"
+    "  background: transparent;"
+    f"  color: {COLOR_HINT};"
+    "  border: none;"
+    "  border-bottom: 2px solid transparent;"
+    "  padding: 6px 12px 5px 12px;"
+    "  margin-right: 4px;"
+    f"  font-size: {FONT_SIZE_BODY}px;"
+    "}"
+    f"QTabBar#{ANALYSIS_TAB_BAR_OBJECT_NAME}::tab:selected {{"
+    f"  color: {COLOR_FIELD_TEXT};"
+    f"  border-bottom: 2px solid {COLOR_CONTROL_BORDER_FOCUS};"
+    "}"
+    f"QTabBar#{ANALYSIS_TAB_BAR_OBJECT_NAME}::tab:hover {{"
+    f"  color: {COLOR_CONTROL_TEXT};"
+    "}"
+)
 
 METRIC_STATUS_PANEL_OBJECT_NAME = "metricStatusPanel"
 STYLE_METRIC_STATUS_PANEL = (
@@ -881,6 +965,17 @@ def apply_inspector_field_style(widget: QWidget) -> None:
 def apply_inspector_scroll_style(scroll: QWidget) -> None:
     scroll.setObjectName(INSPECTOR_SCROLL_OBJECT_NAME)
     scroll.setStyleSheet(STYLE_INSPECTOR_SCROLL)
+
+
+def apply_analysis_table_style(table: QWidget) -> None:
+    """Scope compact Analysis table and scrollbar styling to one table."""
+    table.setObjectName(ANALYSIS_TABLE_OBJECT_NAME)
+    table.setStyleSheet(STYLE_ANALYSIS_TABLE)
+
+
+def apply_analysis_tab_bar_style(tab_bar: QWidget) -> None:
+    tab_bar.setObjectName(ANALYSIS_TAB_BAR_OBJECT_NAME)
+    tab_bar.setStyleSheet(STYLE_ANALYSIS_TAB_BAR)
 
 
 def apply_cell_boundary_slider_style(slider: QWidget) -> None:

@@ -240,8 +240,9 @@ class UserFacingTerminologyTests(unittest.TestCase):
         src = _read("actintrack_app/analysis_view.py")
         self.assertNotIn("Breed Summary", src)
         self.assertNotIn("Breed Comparison", src)
-        self.assertIn("Condition Group Summary", src)
-        self.assertIn("Condition Group Comparison", src)
+        self.assertIn("Condition Groups", src)
+        self.assertIn("Sample Details", src)
+        self.assertIn("Comparison", src)
         self.assertIn('"Condition Group"', src)
 
     def test_menu_and_purge_labels_use_condition_group(self) -> None:

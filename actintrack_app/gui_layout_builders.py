@@ -1117,6 +1117,8 @@ def build_analysis_page(window: MainWindow) -> QWidget:
         window.btn_refresh_analysis,
         window.btn_return_to_samples,
     )
+    # attach_navigation_buttons places Return to Samples on the left and
+    # Refresh Analysis on the right.
     layout.addWidget(window._analysis_view, stretch=1)
     return page
 
