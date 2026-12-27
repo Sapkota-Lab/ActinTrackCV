@@ -74,6 +74,9 @@ class MetricAnalysisInspectionSession:
     video_structural_outcomes_by_frame: dict | None = field(
         default=None, compare=False, repr=False
     )
+    manual_metric_cache: object | None = field(
+        default=None, compare=False, repr=False
+    )
 
 
 def load_cropped_frames_from_video(

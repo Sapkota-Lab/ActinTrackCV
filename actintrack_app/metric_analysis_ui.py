@@ -10,11 +10,13 @@ from __future__ import annotations
 INSPECTION_MODE_TEMPLATE = "template"
 INSPECTION_MODE_OPTICAL_FLOW = "optical_flow"
 INSPECTION_MODE_ORIENTATION = "orientation"
+INSPECTION_MODE_MANUAL_ORIENTATION = "manual_orientation"
 
 INSPECTION_MODES = (
     INSPECTION_MODE_TEMPLATE,
     INSPECTION_MODE_OPTICAL_FLOW,
     INSPECTION_MODE_ORIENTATION,
+    INSPECTION_MODE_MANUAL_ORIENTATION,
 )
 
 ORIENTATION_LEGEND_TEXT = "0° = radial · 90° = tangential"
@@ -30,6 +32,9 @@ _EMPTY_STATE_BY_MODE = {
     ),
     INSPECTION_MODE_ORIENTATION: (
         "F-actin Orientation has not been generated for this sample."
+    ),
+    INSPECTION_MODE_MANUAL_ORIENTATION: (
+        "Manual Filament Orientation has not been generated for this sample."
     ),
 }
 

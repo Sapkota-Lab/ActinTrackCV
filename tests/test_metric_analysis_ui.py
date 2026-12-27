@@ -33,6 +33,10 @@ class MetricAnalysisUiTests(unittest.TestCase):
             "Tracking results have not been generated for this sample.",
         )
         self.assertEqual(
+            empty_state_message_for_mode("manual_orientation"),
+            "Manual Filament Orientation has not been generated for this sample.",
+        )
+        self.assertEqual(
             empty_state_message_for_mode(None),
             empty_state_message_for_mode("template"),
         )

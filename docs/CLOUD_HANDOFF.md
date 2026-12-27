@@ -37,4 +37,4 @@ R 4.4 and `jsonlite` publication gates remain GitHub Actions-owned unless R is a
 
 Keep corrections on the feature branch. Do not merge to `main` or push without approval. After GPT review, apply iterative same-thread fixes on that branch.
 
-Active scope is VO-8. Remaining investigation: Metric Analysis VIEW still lacks a manual filament overlay.
+Active scope is VO-9. Metric Analysis VIEW can inspect a current saved Manual Filament Orientation snapshot for stills and videos. Native GUI verification stays local.

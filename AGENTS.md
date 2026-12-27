@@ -6,7 +6,7 @@ Guidance for coding agents working in ActinTrackCV.
 
 Preserve existing scientific behavior. The tracker is traditional computer vision. Do not add model-training dependencies, change calibration meaning, or alter persisted schemas unless a task explicitly requires it.
 
-Active branch work is VO-8 on `feature/video-orientation`: compact Sample Results, Analysis-menu detail access, and sample-load read reuse. Remaining investigation: Metric Analysis VIEW does not overlay manual filament traces.
+Active branch work is VO-9 on `feature/video-orientation`: read-only Manual Filament Orientation inspection in Metric Analysis VIEW for stills and videos. Automatic F-actin Orientation and motion modes stay intact.
 
 ## Tests
 

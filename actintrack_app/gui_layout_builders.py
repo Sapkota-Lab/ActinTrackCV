@@ -719,9 +719,11 @@ def create_metric_mode_widgets(window: MainWindow) -> None:
     window.combo_metric_mode.addItem("Template Tracking", "template")
     window.combo_metric_mode.addItem("Optical Flow", "optical_flow")
     window.combo_metric_mode.addItem("F-actin Orientation", "orientation")
+    window.combo_metric_mode.addItem("Manual Filament Orientation", "manual_orientation")
     window.combo_metric_mode.setToolTip(
         "Inspection Mode: Template Tracking and Optical Flow are "
-        "motion analyses; F-actin Orientation is structural (persisted R7)."
+        "motion analyses; F-actin Orientation is automatic structural; "
+        "Manual Filament Orientation inspects the saved manual snapshot."
     )
     apply_workbench_settings_combo(window.combo_metric_mode)
     window.combo_metric_mode.currentIndexChanged.connect(
@@ -1253,6 +1255,7 @@ def build_metric_settings_stack(window: MainWindow) -> QStackedWidget:
     stack.addWidget(build_tracking_settings_page(window))
     stack.addWidget(build_optical_flow_settings_page(window))
     stack.addWidget(build_orientation_settings_page(window))
+    stack.addWidget(build_manual_orientation_settings_page(window))
     window._right_stack = stack
     return stack
 
@@ -1717,4 +1720,42 @@ def build_orientation_settings_page(window: MainWindow) -> QWidget:
     layout.setContentsMargins(0, 0, 0, 0)
     layout.addStretch(1)
     window._orientation_settings_page = page
+    return page
+
+
+def build_manual_orientation_settings_page(window: MainWindow) -> QWidget:
+    """Read-only Manual Filament Orientation selector and frame readout."""
+    page = QWidget()
+    layout = QVBoxLayout(page)
+    apply_side_panel_inner_margins(layout)
+    layout.setSpacing(SIDE_PANEL_LABEL_CONTROL_GAP)
+    label = QLabel("Filament")
+    apply_inspector_field_label_style(label)
+    window.combo_manual_metric_filament = QComboBox()
+    window.combo_manual_metric_filament.setObjectName("comboManualMetricFilament")
+    apply_workbench_settings_combo(window.combo_manual_metric_filament)
+    window.combo_manual_metric_filament.currentIndexChanged.connect(
+        window._on_manual_metric_filament_changed
+    )
+    window.lbl_manual_metric_color = QLabel("")
+    window.lbl_manual_metric_color.setObjectName("lblManualMetricColor")
+    window.lbl_manual_metric_scope = QLabel("")
+    window.lbl_manual_metric_scope.setObjectName("lblManualMetricScope")
+    window.lbl_manual_metric_scope.setWordWrap(True)
+    window.lbl_manual_metric_median = QLabel("")
+    window.lbl_manual_metric_median.setObjectName("lblManualMetricMedian")
+    window.lbl_manual_metric_count = QLabel("")
+    window.lbl_manual_metric_count.setObjectName("lblManualMetricCount")
+    window.lbl_manual_metric_reason = QLabel("")
+    window.lbl_manual_metric_reason.setObjectName("lblManualMetricReason")
+    window.lbl_manual_metric_reason.setWordWrap(True)
+    layout.addWidget(label)
+    layout.addWidget(window.combo_manual_metric_filament)
+    layout.addWidget(window.lbl_manual_metric_color)
+    layout.addWidget(window.lbl_manual_metric_scope)
+    layout.addWidget(window.lbl_manual_metric_median)
+    layout.addWidget(window.lbl_manual_metric_count)
+    layout.addWidget(window.lbl_manual_metric_reason)
+    layout.addStretch(1)
+    window._manual_orientation_settings_page = page
     return page

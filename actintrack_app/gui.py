@@ -392,6 +392,15 @@ from actintrack_app.timing_provenance import (
     timing_from_annotation,
     timing_from_result_payload,
 )
+from actintrack_app.manual_metric_analysis import (
+    ALL_FILAMENTS_ID,
+    INSPECTION_MODE_MANUAL_ORIENTATION,
+    cropped_preview_from_manual_cache,
+    frame_view_for_selection,
+    load_manual_metric_inspection_cache,
+    preview_slot_for_source_index,
+)
+from actintrack_app.manual_metric_analysis_render import render_manual_metric_overlay
 from actintrack_app.metric_analysis_ui import (
     NUCLEUS_ALIGNMENT_REVIEW_HINT,
     cached_analysis_matches_draft_run,
@@ -962,9 +971,17 @@ class MainWindow(QMainWindow):
             self._show_optical_flow_settings_view()
         elif mode == "orientation":
             self._show_orientation_settings_view()
+        elif mode == INSPECTION_MODE_MANUAL_ORIENTATION:
+            self._show_manual_orientation_settings_view()
         else:
             self._show_tracking_settings_view()
         self._sync_metric_settings_for_media()
+
+    def _show_manual_orientation_settings_view(self) -> None:
+        if hasattr(self, "_right_stack"):
+            self._right_stack.setCurrentIndex(3)
+        if hasattr(self, "_adjacent_panel_stack"):
+            self._adjacent_panel_stack.setCurrentIndex(1)
 
     def _set_metric_mode_widgets_visible(self, visible: bool) -> None:
         if hasattr(self, "_workbench_action_mode_slot"):
@@ -999,18 +1016,20 @@ class MainWindow(QMainWindow):
 
     def _on_cropped_metric_mode_changed(self, _index: int) -> None:
         mode = self.combo_metric_mode.currentData()
-        if mode not in ("template", "optical_flow", "orientation"):
+        if mode not in (
+            "template",
+            "optical_flow",
+            "orientation",
+            INSPECTION_MODE_MANUAL_ORIENTATION,
+        ):
             return
         self._cropped_metric_mode = str(mode)
         if self._preview_mode == "cropped_tracking":
             self._show_cropped_metric_settings_view()
             self._update_optical_flow_qc_readout()
             sid = str(self.__dict__.get("_current_sample_id") or "")
-            if (
-                sid
-                and self._metric_analysis_media_type(sid) is SampleMediaType.VIDEO
-            ):
-                self._rebind_video_metric_preview_for_mode(sid)
+            if sid:
+                self._rebind_metric_preview_for_mode(sid)
                 return
             self._show_cropped_preview_frame(self._preview_frame_index)
 
@@ -1615,9 +1634,11 @@ class MainWindow(QMainWindow):
         self, sample_id: str
     ) -> Optional[CroppedPreviewAnalysis]:
         """Return the current persisted run for inspection without recomputing."""
+        mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
+        if mode == INSPECTION_MODE_MANUAL_ORIENTATION:
+            return self._resolve_manual_metric_preview(sample_id)
         if self._metric_analysis_media_type(sample_id) is SampleMediaType.IMAGE:
             return self._resolve_image_orientation_preview(sample_id)
-        mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
         if mode == "orientation" or not self._sample_has_motion_metric_drafts(sample_id):
             structural = self._resolve_video_structural_preview(sample_id)
             if structural is not None or mode == "orientation":
@@ -1781,8 +1802,143 @@ class MainWindow(QMainWindow):
         analysis._video_structural_snapshot = snapshot
         return analysis
 
+    def _current_manual_metric_cache_for_inspection(self, sample_id: str):
+        """Reuse the bound manual inspection cache; load it once otherwise."""
+        session = self.__dict__.get("_metric_analysis_session")
+        cached = getattr(session, "manual_metric_cache", None) if session else None
+        if (
+            cached is not None
+            and str(getattr(session, "sample_id", "") or "") == str(sample_id)
+        ):
+            return cached
+        return self._load_manual_metric_inspection_cache(sample_id)
+
+    def _load_manual_metric_inspection_cache(self, sample_id: str):
+        root = self.__dict__.get("_project_root")
+        if not isinstance(root, Path):
+            return None
+        path = self._sample_media_path(sample_id)
+        if path is None or not path.exists():
+            return None
+        try:
+            return load_manual_metric_inspection_cache(
+                root,
+                sample_id,
+                media_path=path,
+                media_type=self._metric_analysis_media_type(sample_id),
+                nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+            )
+        except Exception:
+            return None
+
+    def _manual_metric_is_current(self, sample_id: str) -> bool:
+        try:
+            freshness = self._manual_measurement_freshness_for_sample(sample_id)
+        except Exception:
+            return False
+        return bool(freshness is not None and freshness.is_current)
+
+    def _manual_unrestricted_inspection_allowed(self, sample_id: str | None) -> bool:
+        if not sample_id:
+            return False
+        try:
+            freshness = self._manual_measurement_freshness_for_sample(str(sample_id))
+        except Exception:
+            return False
+        snapshot = None if freshness is None else freshness.snapshot
+        return bool(
+            freshness is not None
+            and freshness.is_current
+            and snapshot is not None
+            and snapshot.run_inputs.crop is None
+        )
+
+    def _resolve_manual_metric_preview(
+        self, sample_id: str
+    ) -> Optional[CroppedPreviewAnalysis]:
+        """Decode saved manual-run frames for inspection. Does not compute."""
+        cache = self._current_manual_metric_cache_for_inspection(sample_id)
+        if cache is None or not cache.is_current:
+            return None
+        analysis = cropped_preview_from_manual_cache(cache)
+        if analysis is None:
+            return None
+        analysis._manual_metric_source_frame_indices = cache.source_frame_indices
+        analysis._manual_metric_cache = cache
+        return analysis
+
+    def _current_metric_source_frame_index(self) -> int | None:
+        session = self.__dict__.get("_metric_analysis_session")
+        indices = (
+            getattr(session, "preview_source_frame_indices", None)
+            if session is not None
+            else None
+        )
+        if not indices:
+            return int(self.__dict__.get("_preview_frame_index") or 0)
+        slot = int(self.__dict__.get("_preview_frame_index") or 0)
+        if slot < 0 or slot >= len(indices):
+            return int(indices[0])
+        return int(indices[slot])
+
+    def _image_automatic_orientation_is_current(self, sample_id: str) -> bool:
+        flags = self.__dict__.get("_image_result_stale_by_sample") or {}
+        if flags.get(sample_id):
+            return False
+        draft = self._read_draft_structural_orientation_payload(sample_id)
+        return bool(draft and draft.get("has_valid_result"))
+
+    def _metric_analysis_has_current_result(self, sample_id: str | None) -> bool:
+        if not sample_id:
+            return False
+        try:
+            return self._metric_analysis_has_current_result_unchecked(sample_id)
+        except Exception:
+            return False
+
+    def _metric_analysis_has_current_result_unchecked(self, sample_id: str) -> bool:
+        media = self._metric_analysis_media_type(sample_id)
+        if media is SampleMediaType.IMAGE:
+            return self._image_automatic_orientation_is_current(
+                sample_id
+            ) or self._manual_metric_is_current(sample_id)
+        if self._sample_has_motion_metric_drafts(sample_id) and not inspection_is_blocked_by_staleness(
+            self._tracking_result_stale_by_sample,
+            self._optical_flow_stale_by_sample,
+            sample_id,
+        ):
+            return True
+        try:
+            freshness = self._video_structural_freshness_for_sample(sample_id)
+        except Exception:
+            freshness = None
+        if freshness is not None and freshness.is_current:
+            return True
+        return self._manual_metric_is_current(sample_id)
+
+    def _preferred_metric_analysis_mode(self, sample_id: str) -> str:
+        media = self._metric_analysis_media_type(sample_id)
+        if media is SampleMediaType.IMAGE:
+            if self._image_automatic_orientation_is_current(sample_id):
+                return "orientation"
+            if self._manual_metric_is_current(sample_id):
+                return INSPECTION_MODE_MANUAL_ORIENTATION
+            return "orientation"
+        if self._sample_has_motion_metric_drafts(sample_id):
+            return str(self.__dict__.get("_cropped_metric_mode") or "template")
+        if self._current_video_structural_snapshot_for_inspection(sample_id) is not None:
+            return "orientation"
+        if self._manual_metric_is_current(sample_id):
+            return INSPECTION_MODE_MANUAL_ORIENTATION
+        return str(self.__dict__.get("_cropped_metric_mode") or "template")
+
     def _rebind_video_metric_preview_for_mode(self, sample_id: str) -> None:
         """Switch video inspection frames to the selected mode without recomputing."""
+        self._rebind_metric_preview_for_mode(sample_id)
+
+    def _rebind_metric_preview_for_mode(self, sample_id: str) -> None:
+        """Switch inspection frames to the selected mode without recomputing."""
+        previous_source = self._current_metric_source_frame_index()
         analysis = self._resolve_metric_preview_analysis_for_sample(sample_id)
         if analysis is None:
             self._show_metric_analysis_mode_empty_state(
@@ -1795,10 +1951,18 @@ class MainWindow(QMainWindow):
             if snapshot is not None
             else None
         )
+        cached_manual = (
+            getattr(snapshot, "manual_metric_cache", None)
+            if snapshot is not None
+            else None
+        )
         self._discard_metric_analysis_inspection_state()
-        if cached_snapshot is not None:
+        mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
+        if cached_snapshot is not None and mode != INSPECTION_MODE_MANUAL_ORIENTATION:
             analysis._video_structural_snapshot = cached_snapshot
-        self._bind_metric_analysis_inspection(analysis)
+        if cached_manual is not None and mode == INSPECTION_MODE_MANUAL_ORIENTATION:
+            analysis._manual_metric_cache = cached_manual
+        session = self._bind_metric_analysis_inspection(analysis)
         self._cropped_preview = analysis
         count = max(1, len(analysis.frames))
         max_index = max(0, count - 1)
@@ -1808,7 +1972,14 @@ class MainWindow(QMainWindow):
             self.spin_frame.setMaximum(max_index)
         if hasattr(self, "slider_sample_frame"):
             self.slider_sample_frame.setMaximum(max_index)
-        index = min(int(self.__dict__.get("_preview_frame_index") or 0), max_index)
+        preserved = preview_slot_for_source_index(
+            getattr(session, "preview_source_frame_indices", None),
+            previous_source,
+        )
+        if preserved is None:
+            index = min(int(self.__dict__.get("_preview_frame_index") or 0), max_index)
+        else:
+            index = preserved
         self._show_cropped_preview_frame(index)
 
     def _discard_metric_analysis_inspection_state(self) -> None:
@@ -1852,9 +2023,14 @@ class MainWindow(QMainWindow):
         )
         orientation = None
         video_snapshot = None
+        manual_cache = getattr(analysis, "_manual_metric_cache", None)
         source_indices = getattr(
             analysis, "_video_structural_source_frame_indices", None
         )
+        if source_indices is None:
+            source_indices = getattr(
+                analysis, "_manual_metric_source_frame_indices", None
+            )
         if media is SampleMediaType.IMAGE and sid:
             orientation = load_latest_structural_orientation_result(
                 sid, project_root=self.__dict__.get("_project_root")
@@ -1869,9 +2045,13 @@ class MainWindow(QMainWindow):
                 except Exception:
                     video_snapshot = None
             mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
-            if video_snapshot is not None and (
-                mode == "orientation"
-                or getattr(analysis, "_video_structural_snapshot", None) is not None
+            if (
+                mode != INSPECTION_MODE_MANUAL_ORIENTATION
+                and video_snapshot is not None
+                and (
+                    mode == "orientation"
+                    or getattr(analysis, "_video_structural_snapshot", None) is not None
+                )
             ):
                 run_inputs = video_snapshot.run_inputs
                 mask = run_inputs.valid_mask
@@ -1885,6 +2065,17 @@ class MainWindow(QMainWindow):
                     source_indices = getattr(
                         analysis, "_video_structural_source_frame_indices", None
                     )
+        mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
+        if mode == INSPECTION_MODE_MANUAL_ORIENTATION and sid:
+            if manual_cache is None:
+                manual_cache = self._load_manual_metric_inspection_cache(sid)
+            if manual_cache is not None and manual_cache.is_current:
+                analysis._manual_metric_cache = manual_cache
+                mask = manual_cache.valid_mask
+                analysis.valid_mask = mask
+                analysis.nucleus_reference_xy_px = manual_cache.nucleus_xy
+                source_indices = manual_cache.source_frame_indices
+                analysis._manual_metric_source_frame_indices = source_indices
         if (
             analysis.nucleus_reference_xy_px is None
             and orientation is not None
@@ -1920,9 +2111,11 @@ class MainWindow(QMainWindow):
                 if video_snapshot is not None
                 else None
             ),
+            manual_metric_cache=manual_cache,
         )
         self._metric_analysis_session = session
         self.__dict__["_metric_analysis_orientation"] = orientation
+        self._sync_manual_metric_filament_selector(manual_cache)
         return session
 
     def _display_metric_analysis_view_for_current_sample(
@@ -1939,16 +2132,10 @@ class MainWindow(QMainWindow):
         if sid is None:
             self._show_metric_analysis_placeholder("Select a sample first.", sticky=True)
             return
-        if self._metric_analysis_media_type(sid) is SampleMediaType.IMAGE:
-            self._cropped_metric_mode = "orientation"
-        elif (
-            self._metric_analysis_media_type(sid) is SampleMediaType.VIDEO
-            and not self._sample_has_motion_metric_drafts(sid)
-            and self._current_video_structural_snapshot_for_inspection(sid) is not None
-        ):
-            self._cropped_metric_mode = "orientation"
+        self._cropped_metric_mode = self._preferred_metric_analysis_mode(sid)
         check = self._validate_current_roi()
-        if not check.ok or check.roi_oriented is None:
+        unrestricted_manual = self._manual_unrestricted_inspection_allowed(sid)
+        if (not check.ok or check.roi_oriented is None) and not unrestricted_manual:
             message = check.message or (
                 "Metric Analysis is unavailable because this Sample "
                 "does not have a saved ROI."
@@ -3740,10 +3927,10 @@ class MainWindow(QMainWindow):
         if stack is None and spacer is None:
             return
         mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
-        show_mode_settings = self._sample_supports_temporal_tracking() and mode in (
-            "template",
-            "optical_flow",
-        )
+        show_mode_settings = (
+            self._sample_supports_temporal_tracking()
+            and mode in ("template", "optical_flow")
+        ) or mode == INSPECTION_MODE_MANUAL_ORIENTATION
         if stack is not None and hasattr(stack, "setVisible"):
             stack.setVisible(show_mode_settings)
         if spacer is not None and hasattr(spacer, "setVisible"):
@@ -3775,6 +3962,7 @@ class MainWindow(QMainWindow):
                 "template": "Template Tracking",
                 "optical_flow": "Optical Flow",
                 "orientation": "F-actin Orientation",
+                "manual_orientation": "Manual Filament Orientation",
             }
             for mode in caps.metric_analysis_modes:
                 combo.addItem(labels.get(mode, mode), mode)
@@ -4815,16 +5003,21 @@ class MainWindow(QMainWindow):
             return False
 
         snap = self._workflow_snapshot_for_current()
-        if not snap.metric_analysis_allowed:
+        sid = self._current_sample_id
+        if not snap.metric_analysis_allowed and not self._metric_analysis_has_current_result(
+            sid
+        ):
             message = snap.metric_analysis_block_reason() or (
                 "Run Metrics first."
             )
             self._report_metric_view_blocked(message, quiet=quiet)
             return False
 
-        self._autosave_roi(quiet=True)
+        unrestricted_manual = self._manual_unrestricted_inspection_allowed(sid)
+        if not unrestricted_manual:
+            self._autosave_roi(quiet=True)
         check = self._validate_current_roi()
-        if not check.ok or check.roi_oriented is None:
+        if (not check.ok or check.roi_oriented is None) and not unrestricted_manual:
             message = check.message or (
                 "Metric Analysis is unavailable because this Sample "
                 "does not have a saved ROI."
@@ -4851,8 +5044,8 @@ class MainWindow(QMainWindow):
             else:
                 QMessageBox.information(self, "Unsupported", message)
             return False
-        if media is SampleMediaType.IMAGE:
-            self._cropped_metric_mode = "orientation"
+        if sid:
+            self._cropped_metric_mode = self._preferred_metric_analysis_mode(sid)
 
         sid = self._current_sample_id
         has_results = bool(
@@ -5056,6 +5249,14 @@ class MainWindow(QMainWindow):
     def _inspection_mode_has_result(self, mode: str) -> bool:
         """True when the selected Metric Analysis mode has a persisted current result."""
         sid = str(self.__dict__.get("_current_sample_id") or "")
+        if mode == INSPECTION_MODE_MANUAL_ORIENTATION:
+            cache = None
+            session = self.__dict__.get("_metric_analysis_session")
+            if session is not None:
+                cache = getattr(session, "manual_metric_cache", None)
+            if cache is None and sid:
+                cache = self._current_manual_metric_cache_for_inspection(sid)
+            return bool(cache is not None and cache.is_current)
         if mode == "orientation":
             if sid and self._metric_analysis_media_type(sid) is SampleMediaType.VIDEO:
                 session = self.__dict__.get("_metric_analysis_session")
@@ -5097,6 +5298,11 @@ class MainWindow(QMainWindow):
     def _show_metric_analysis_mode_empty_state(self, mode: str) -> None:
         block = self.__dict__.get("_metric_analysis_block_message")
         message = str(block) if block else empty_state_message_for_mode(mode)
+        if not block and mode == INSPECTION_MODE_MANUAL_ORIENTATION:
+            session = self.__dict__.get("_metric_analysis_session")
+            cache = getattr(session, "manual_metric_cache", None) if session else None
+            if cache is not None and cache.missing_reason:
+                message = cache.missing_reason
         canvas = self.__dict__.get("canvas")
         if canvas is not None and hasattr(canvas, "set_empty_state"):
             canvas.set_empty_state(message)
@@ -5124,7 +5330,7 @@ class MainWindow(QMainWindow):
             arrows = self._get_overlay_arrows_for_frame(index)
             if arrows:
                 frame = render_optical_flow_overlay(frame, arrows)
-        elif mode == "orientation":
+        elif mode in ("orientation", INSPECTION_MODE_MANUAL_ORIENTATION):
             frame = self._cropped_preview.frames[index].copy()
         else:
             frame = render_cropped_tracking_frame(self._cropped_preview, index)
@@ -5169,6 +5375,34 @@ class MainWindow(QMainWindow):
                     )
                 if orientation is not None and orientation.has_valid_result:
                     frame = render_structural_orientation_overlay(frame, orientation)
+        manual_view = None
+        if mode == INSPECTION_MODE_MANUAL_ORIENTATION:
+            cache = getattr(session, "manual_metric_cache", None) if session else None
+            source_index = source_frame_index_for_preview_slot(
+                getattr(session, "preview_source_frame_indices", None)
+                if session is not None
+                else None,
+                index,
+            )
+            if cache is None or source_index is None:
+                self._show_metric_analysis_mode_empty_state(mode)
+                return
+            selected = ALL_FILAMENTS_ID
+            combo = self.__dict__.get("combo_manual_metric_filament")
+            if combo is not None:
+                selected = str(combo.currentData() or ALL_FILAMENTS_ID)
+            manual_view = frame_view_for_selection(
+                cache,
+                source_frame_index=source_index,
+                track_id=selected,
+            )
+            self._update_manual_metric_readout(cache, manual_view)
+            if not manual_view.decoded:
+                canvas = self.__dict__.get("canvas")
+                if canvas is not None and hasattr(canvas, "set_empty_state"):
+                    canvas.set_empty_state(manual_view.empty_reason)
+                return
+            frame = render_manual_metric_overlay(frame, manual_view)
         nucleus_xy = None
         cutoff_y = None
         if session is not None:
@@ -5202,7 +5436,7 @@ class MainWindow(QMainWindow):
         self.canvas.set_preview_frame(frame)
         legend = getattr(self.canvas, "set_orientation_legend_visible", None)
         if callable(legend):
-            legend(mode == "orientation")
+            legend(mode in ("orientation", INSPECTION_MODE_MANUAL_ORIENTATION))
         self.slider_frame.blockSignals(True)
         self.spin_frame.blockSignals(True)
         self.slider_sample_frame.blockSignals(True)
@@ -5215,7 +5449,7 @@ class MainWindow(QMainWindow):
         h, w = frame.shape[:2]
         frame_text = f"Frame {index + 1} / {count}"
         source_index = None
-        if mode == "orientation" and session is not None:
+        if mode in ("orientation", INSPECTION_MODE_MANUAL_ORIENTATION) and session is not None:
             source_index = source_frame_index_for_preview_slot(
                 getattr(session, "preview_source_frame_indices", None),
                 index,
@@ -5230,6 +5464,63 @@ class MainWindow(QMainWindow):
         self.lbl_frame_info.setText(
             f"Cropped preview {frame_text} ({w}×{h} px)"
         )
+
+    def _sync_manual_metric_filament_selector(self, cache) -> None:
+        combo = self.__dict__.get("combo_manual_metric_filament")
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("All filaments", ALL_FILAMENTS_ID)
+        if cache is not None and cache.is_current:
+            for track_id in cache.track_ids:
+                name = cache.names_by_track.get(track_id) or track_id
+                combo.addItem(str(name), track_id)
+            selected = str(getattr(cache, "selected_track_id", ALL_FILAMENTS_ID) or "")
+            index = combo.findData(selected)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _on_manual_metric_filament_changed(self, _index: int) -> None:
+        session = self.__dict__.get("_metric_analysis_session")
+        cache = getattr(session, "manual_metric_cache", None) if session else None
+        combo = self.__dict__.get("combo_manual_metric_filament")
+        if cache is not None and combo is not None:
+            cache.selected_track_id = str(combo.currentData() or ALL_FILAMENTS_ID)
+        if (
+            str(self.__dict__.get("_cropped_metric_mode") or "")
+            == INSPECTION_MODE_MANUAL_ORIENTATION
+            and self.__dict__.get("_cropped_preview") is not None
+        ):
+            self._show_cropped_preview_frame(
+                int(self.__dict__.get("_preview_frame_index") or 0)
+            )
+
+    def _update_manual_metric_readout(self, cache, view) -> None:
+        color_label = self.__dict__.get("lbl_manual_metric_color")
+        scope_label = self.__dict__.get("lbl_manual_metric_scope")
+        median_label = self.__dict__.get("lbl_manual_metric_median")
+        count_label = self.__dict__.get("lbl_manual_metric_count")
+        reason_label = self.__dict__.get("lbl_manual_metric_reason")
+        selected = str(getattr(cache, "selected_track_id", ALL_FILAMENTS_ID) or "")
+        color = ""
+        if selected:
+            color = cache.colors_by_track.get(selected) or ""
+        elif view.samples:
+            color = view.samples[0].color
+        if color_label is not None:
+            color_label.setText(f"Color {color}" if color else "Color —")
+        if scope_label is not None:
+            scope_label.setText(view.scope_label)
+        if median_label is not None:
+            if view.median_deg is None:
+                median_label.setText("Median —")
+            else:
+                median_label.setText(f"Median {view.median_deg:.3f}°")
+        if count_label is not None:
+            count_label.setText(f"Accepted {int(view.accepted_count)}")
+        if reason_label is not None:
+            reason_label.setText(view.empty_reason)
 
     def _on_auto_suggest_roi(self) -> None:
         self._ensure_cell_first_setup(persist=True, regenerate_cell=False)

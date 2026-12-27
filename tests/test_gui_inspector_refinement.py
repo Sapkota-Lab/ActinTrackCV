@@ -310,7 +310,7 @@ class InspectorRefinementGuiTests(unittest.TestCase):
                 self.assertFalse(win.spin_track_points.isVisible())
                 self.assertFalse(win.spin_of_winsize.isVisible())
                 self.assertEqual(win.combo_metric_mode.currentData(), "orientation")
-                self.assertEqual(win.combo_metric_mode.count(), 1)
+                self.assertEqual(win.combo_metric_mode.count(), 2)
 
                 actions_bottom = win._inspector_actions.mapTo(
                     win._inspector_host,
