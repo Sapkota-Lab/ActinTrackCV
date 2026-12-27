@@ -6,6 +6,7 @@ measurements.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -521,6 +522,7 @@ class TraceFilamentsDialog(QDialog):
             raw_height=raw_height,
             frame_count=self._reader.frame_count,
         )
+        self._settings_commit_error: str | None = None
         self._build_ui()
         self._refresh()
 
@@ -818,12 +820,15 @@ class TraceFilamentsDialog(QDialog):
             self.session.sample_id,
             document=self.session.document,
         )
-        run_ready = bool(setup.eligible) and not unfinished
+        input_error = self._current_settings_input_error()
+        run_ready = bool(setup.eligible) and not unfinished and input_error is None
         self.btn_run_metrics.setEnabled(run_ready)
         if unfinished:
             self.btn_run_metrics.setToolTip(
                 "Finish or cancel the unfinished trace before Run Metrics."
             )
+        elif input_error is not None:
+            self.btn_run_metrics.setToolTip(input_error)
         elif not setup.eligible:
             self.btn_run_metrics.setToolTip(
                 setup.reason or "Manual measurement setup is incomplete."
@@ -986,7 +991,17 @@ class TraceFilamentsDialog(QDialog):
                 "Finish or cancel the unfinished trace before Run Metrics.",
             )
             return
-        self._save_measurement_settings()
+        if not self._save_measurement_settings():
+            reason = (
+                self._current_settings_input_error()
+                or self.lbl_measurement.text()
+                or "Manual measurement setup is incomplete."
+            )
+            self.lbl_measurement.setText(reason)
+            self.lbl_run_outcome.setText(reason)
+            QMessageBox.information(self, "Run Metrics", reason)
+            self._update_controls()
+            return
         setup = evaluate_manual_measurement_setup(
             self.session.root,
             self.session.sample_id,
@@ -1103,16 +1118,32 @@ class TraceFilamentsDialog(QDialog):
         self.edit_spacing.blockSignals(False)
         self.combo_spacing_unit.blockSignals(False)
         self.chk_restrict_region.blockSignals(False)
+        self._settings_commit_error = None
 
-    def _save_measurement_settings(self, *_args) -> None:
+    def _parsed_spacing_field(self) -> tuple[float | None, str | None]:
         text = self.edit_spacing.text().strip()
-        spacing = None
-        if text:
-            try:
-                spacing = float(text)
-            except ValueError:
-                self.lbl_measurement.setText("Spacing must be a positive number.")
-                return
+        if not text:
+            return None, None
+        try:
+            spacing = float(text)
+        except ValueError:
+            return None, "Spacing must be a positive number."
+        if not math.isfinite(spacing) or spacing <= 0.0:
+            return None, "Manual measurement spacing must be positive and finite."
+        return spacing, None
+
+    def _current_settings_input_error(self) -> str | None:
+        _spacing, field_error = self._parsed_spacing_field()
+        return field_error or self._settings_commit_error
+
+    def _save_measurement_settings(self, *_args) -> bool:
+        spacing, field_error = self._parsed_spacing_field()
+        if field_error is not None:
+            self._settings_commit_error = field_error
+            self.lbl_measurement.setText(field_error)
+            self.lbl_run_outcome.setText("")
+            self._update_controls()
+            return False
         unit = str(self.combo_spacing_unit.currentData() or SPACING_UNIT_PX)
         settings = ManualMeasurementSettings(
             spacing_value=spacing,
@@ -1124,11 +1155,22 @@ class TraceFilamentsDialog(QDialog):
                 self.session.root, self.session.sample_id, settings
             )
         except (OSError, ValueError) as exc:
+            self._settings_commit_error = str(exc)
             self.lbl_measurement.setText(str(exc))
-            return
+            self.lbl_run_outcome.setText("")
+            self._update_controls()
+            return False
+        self._settings_commit_error = None
+        self.lbl_run_outcome.setText("")
         self._update_measurement_status()
+        self._update_controls()
+        return True
 
     def _update_measurement_status(self) -> None:
+        input_error = self._current_settings_input_error()
+        if input_error is not None:
+            self.lbl_measurement.setText(input_error)
+            return
         setup = evaluate_manual_measurement_setup(
             self.session.root,
             self.session.sample_id,

@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import cv2
 import numpy as np
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from actintrack_app.annotation_schema import build_sample_annotation
 from actintrack_app.condition_group_manager import create_condition_group
@@ -37,6 +37,7 @@ from actintrack_app.manual_measurement_settings import (
     load_manual_measurement_settings,
     save_manual_measurement_settings,
 )
+from actintrack_app.manual_trace_dialog import TraceFilamentsDialog
 from actintrack_app.manual_track_persistence import load_manual_tracks, save_manual_tracks
 from actintrack_app.manual_tracks import (
     add_track,
@@ -596,3 +597,151 @@ class ManualMeasurementRunMetricsTests(unittest.TestCase):
         self.assertEqual(inputs.source_frame_count, 3)
         self.assertIsNotNone(inputs.valid_mask)
         self.assertEqual(inputs.valid_mask.shape, (32, 48))
+
+    def _open_trace_dialog(self, window: MainWindow, root: Path, sample_id: str, stored: Path):
+        dialog = TraceFilamentsDialog(
+            window,
+            root=root,
+            sample_id=sample_id,
+            media_path=stored,
+            orientation=OrientationState(),
+        )
+        dialog.show()
+        QApplication.processEvents()
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def _assert_spacing_run_guard(self, root: Path, sample_id: str, stored: Path) -> None:
+        window = self._open(root)
+        self.addCleanup(window.close)
+        dialog = self._open_trace_dialog(window, root, sample_id, stored)
+        self.assertFalse(dialog.btn_run_metrics.isEnabled())
+        dialog.edit_spacing.setText("5")
+        dialog.edit_spacing.editingFinished.emit()
+        QApplication.processEvents()
+        self.assertEqual(load_manual_measurement_settings(root, sample_id).spacing_value, 5.0)
+        self.assertTrue(dialog.btn_run_metrics.isEnabled())
+        dialog.lbl_run_outcome.setText(
+            "Run Metrics finished. Review results in Analysis > Manual Filament Orientation."
+        )
+        dialog.edit_spacing.setText("bad")
+        dialog.edit_spacing.editingFinished.emit()
+        QApplication.processEvents()
+        self.assertEqual(dialog.edit_spacing.text(), "bad")
+        self.assertFalse(dialog.btn_run_metrics.isEnabled())
+        self.assertEqual(dialog.lbl_run_outcome.text(), "")
+        self.assertIn("positive", dialog.lbl_measurement.text().lower())
+        dialog._refresh()
+        QApplication.processEvents()
+        self.assertEqual(dialog.edit_spacing.text(), "bad")
+        self.assertFalse(dialog.btn_run_metrics.isEnabled())
+        dispatched = {"count": 0}
+        original = window.run_metrics_for_sample_id
+
+        def _count(*args, **kwargs):
+            dispatched["count"] += 1
+            return original(*args, **kwargs)
+
+        window.run_metrics_for_sample_id = _count
+        with patch.object(QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok):
+            dialog.btn_run_metrics.setEnabled(True)
+            dialog._run_metrics_from_editor()
+        self.assertEqual(dispatched["count"], 0)
+        self.assertIsNone(load_manual_measurement_snapshot(root, sample_id))
+        self.assertEqual(load_manual_measurement_settings(root, sample_id).spacing_value, 5.0)
+        for invalid in ("", "0", "-1", "nan", "inf"):
+            dialog.edit_spacing.setText("5")
+            dialog.edit_spacing.editingFinished.emit()
+            dialog.edit_spacing.setText(invalid)
+            dialog.edit_spacing.editingFinished.emit()
+            QApplication.processEvents()
+            self.assertEqual(dialog.edit_spacing.text(), invalid)
+            self.assertFalse(dialog.btn_run_metrics.isEnabled())
+            with patch.object(
+                QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok
+            ):
+                dialog._run_metrics_from_editor()
+            self.assertEqual(dispatched["count"], 0)
+            self.assertIsNone(load_manual_measurement_snapshot(root, sample_id))
+        dialog.edit_spacing.setText("5")
+        dialog.edit_spacing.editingFinished.emit()
+        self.assertTrue(dialog.btn_run_metrics.isEnabled())
+        with patch(
+            "actintrack_app.manual_trace_dialog.save_manual_measurement_settings",
+            side_effect=OSError("disk full"),
+        ), patch.object(QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok):
+            dialog.edit_spacing.setText("6")
+            dialog.edit_spacing.editingFinished.emit()
+            self.assertFalse(dialog.btn_run_metrics.isEnabled())
+            dialog._refresh()
+            self.assertEqual(dialog.edit_spacing.text(), "6")
+            dialog._run_metrics_from_editor()
+        self.assertEqual(dispatched["count"], 0)
+        self.assertEqual(load_manual_measurement_settings(root, sample_id).spacing_value, 5.0)
+        dialog.edit_spacing.setText("5")
+        dialog.edit_spacing.editingFinished.emit()
+        index = dialog.combo_spacing_unit.findData(SPACING_UNIT_UM)
+        dialog.combo_spacing_unit.setCurrentIndex(index)
+        QApplication.processEvents()
+        self.assertFalse(dialog.btn_run_metrics.isEnabled())
+        self.assertIn("calibration", dialog.lbl_measurement.text().lower())
+        dialog.combo_spacing_unit.setCurrentIndex(dialog.combo_spacing_unit.findData(SPACING_UNIT_PX))
+        dialog.edit_spacing.setText("5")
+        dialog.edit_spacing.editingFinished.emit()
+        with patch.object(QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok):
+            dialog._run_metrics_from_editor()
+        self.assertEqual(dispatched["count"], 1)
+        self.assertIsNotNone(load_manual_measurement_snapshot(root, sample_id))
+        self.assertIn("Run Metrics finished", dialog.lbl_run_outcome.text())
+        dialog.edit_spacing.setText("6")
+        dialog.edit_spacing.editingFinished.emit()
+        QApplication.processEvents()
+        self.assertTrue(dialog.btn_run_metrics.isEnabled())
+        self.assertEqual(dialog.lbl_run_outcome.text(), "")
+        self.assertIn("stale", dialog.lbl_measurement.text().lower())
+
+    def test_video_spacing_edit_updates_run_and_never_dispatches_stale_settings(self) -> None:
+        root, sample_id, stored = self._workspace()
+        self._assert_spacing_run_guard(root, sample_id, stored)
+
+    def test_image_spacing_edit_updates_run_and_never_dispatches_stale_settings(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        root = tmp / "ws"
+        create_project_structure(root)
+        breed = create_condition_group(root, "WT").id
+        source = tmp / "cell.png"
+        cv2.imwrite(str(source), _solid_frame(40))
+        _batch, row = create_sample_from_data(root, breed, source)
+        sample_id = str(row["sample_id"])
+        stored = root / str(row["stored_path"])
+        crop = RectROI(8, 8, 48, 32)
+        ann = build_sample_annotation(
+            sample_id=sample_id,
+            group=breed,
+            batch_name=str(row.get("batch_name", "cell")),
+            batch_id=str(row.get("batch_id", "")),
+            original_file=str(row.get("original_filename", source.name)),
+            stored_raw_path=str(row.get("stored_path", "")),
+            reference_frame_index=0,
+            orientation=OrientationState(),
+            roi=crop,
+            original_dimensions={"width": RAW_W, "height": RAW_H},
+            oriented_dimensions={"width": RAW_W, "height": RAW_H},
+            review_status="approved",
+            nucleus_reference=NucleusReference(x=20.0, y=36.0),
+            cutoff_boundary=CutoffBoundary(y=36.0),
+            cell_region=CellRegion.from_rect(crop),
+        )
+        save_sample_crop_annotation(root / METADATA_DIR / CROP_METADATA_JSON, sample_id, ann)
+        document = new_manual_track_document(
+            sample_id=sample_id,
+            source_path=str(stored),
+            source_filename=stored.name,
+            raw_width=RAW_W,
+            raw_height=RAW_H,
+        )
+        add_track(document, track_id="trk_a", name="Cable", color="#4fc3f7", start_frame=0)
+        confirm_frame(document, "trk_a", 0, PATH)
+        save_manual_tracks(root, document)
+        self._assert_spacing_run_guard(root, sample_id, stored)
