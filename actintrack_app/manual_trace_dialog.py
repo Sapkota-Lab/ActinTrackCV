@@ -29,10 +29,12 @@ from PyQt6.QtWidgets import (
     QDialog,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -158,6 +160,15 @@ QDialog#{TRACE_DIALOG_OBJECT_NAME} QPushButton#traceFinishPoint {{
     border: 1px solid {COLOR_CONTROL_BORDER};
     padding: 2px 8px;
 }}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QPushButton#traceConfirmTrace {{
+    font-weight: 600;
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QSpinBox::up-button,
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QSpinBox::down-button {{
+    width: 0px;
+    height: 0px;
+    border: none;
+}}
 QDialog#{TRACE_DIALOG_OBJECT_NAME} QPushButton:disabled {{
     color: {COLOR_CONTROL_TEXT_DISABLED};
     background-color: {COLOR_CONTROL_BACKGROUND_DISABLED};
@@ -167,7 +178,7 @@ QDialog#{TRACE_DIALOG_OBJECT_NAME} QPushButton:disabled {{
 
 def _status_text(status: str | None) -> str:
     if not status:
-        return "no track"
+        return "no filament"
     return STATUS_LABELS.get(status, status.replace("_", " "))
 
 
@@ -568,78 +579,96 @@ class TraceFilamentsDialog(QDialog):
         self.lbl_status = QLabel("")
         self.lbl_status.setWordWrap(True)
         side_layout.addWidget(self.lbl_status)
+        self.lbl_spacing = QLabel("Sample spacing")
+        side_layout.addWidget(self.lbl_spacing)
+        self.lbl_spacing_help = QLabel(
+            "Distance between angle measurements along the trace. Example: 5 px."
+        )
+        self.lbl_spacing_help.setWordWrap(True)
+        side_layout.addWidget(self.lbl_spacing_help)
         settings_row = QHBoxLayout()
         self.edit_spacing = QLineEdit()
-        self.edit_spacing.setPlaceholderText("Spacing")
+        self.edit_spacing.setPlaceholderText("e.g. 5")
         self.combo_spacing_unit = QComboBox()
         self.combo_spacing_unit.addItem("px", SPACING_UNIT_PX)
         self.combo_spacing_unit.addItem("µm", SPACING_UNIT_UM)
         settings_row.addWidget(self.edit_spacing, stretch=1)
         settings_row.addWidget(self.combo_spacing_unit)
         side_layout.addLayout(settings_row)
-        self.chk_restrict_region = QCheckBox("Restrict measurements to analysis region")
+        self.chk_restrict_region = QCheckBox("Limit to analysis region")
+        self.chk_restrict_region.setToolTip(
+            "Restrict measurements to the saved analysis region."
+        )
         side_layout.addWidget(self.chk_restrict_region)
         self.lbl_measurement = QLabel("")
         self.lbl_measurement.setWordWrap(True)
         side_layout.addWidget(self.lbl_measurement)
         self.list_tracks = QListWidget()
         self.list_tracks.currentItemChanged.connect(self._on_track_selected)
+        self.list_tracks.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list_tracks.customContextMenuRequested.connect(self._on_track_context_menu)
         side_layout.addWidget(self.list_tracks, stretch=1)
         name_row = QHBoxLayout()
         self.edit_name = QLineEdit()
-        self.edit_name.setPlaceholderText("Track name")
+        self.edit_name.setPlaceholderText("Filament name")
         self.btn_color = QPushButton("")
         self.btn_color.setObjectName("traceColorSwatch")
-        self.btn_color.setToolTip("Track color")
+        self.btn_color.setToolTip("Filament color")
         self.btn_color.setAutoDefault(False)
         self.btn_color.setDefault(False)
         name_row.addWidget(self.edit_name, stretch=1)
         name_row.addWidget(self.btn_color)
         side_layout.addLayout(name_row)
-        track_row = QHBoxLayout()
-        self.btn_add = QPushButton("Add Track")
-        self.btn_rename = QPushButton("Rename")
-        for button in (self.btn_add, self.btn_rename):
-            apply_workbench_action_button(button, expanding=True)
-            button.setAutoDefault(False)
-            button.setDefault(False)
-            track_row.addWidget(button)
-        side_layout.addLayout(track_row)
+        self.btn_add = QPushButton("Add Filament")
+        apply_workbench_action_button(self.btn_add, expanding=True)
+        self.btn_add.setAutoDefault(False)
+        self.btn_add.setDefault(False)
+        side_layout.addWidget(self.btn_add)
         grid = QGridLayout()
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
-        self.btn_edit = QPushButton("Edit Guide")
         self.btn_missing = QPushButton("Missing")
         self.btn_finish_track = QPushButton("Finish Track")
         self.btn_reopen = QPushButton("Reopen")
-        self.btn_redraw = QPushButton("Redraw")
         self.btn_cancel = QPushButton("Cancel Edit")
-        self.btn_confirm = QPushButton("Confirm")
+        self.btn_confirm = QPushButton("Confirm Trace")
         self.btn_accept_next = QPushButton("Accept & Next")
         self.btn_undo = QPushButton("Undo")
+        self.btn_run_metrics = QPushButton("Run Metrics")
         actions = (
-            (self.btn_edit, 0, 0),
-            (self.btn_missing, 0, 1),
-            (self.btn_finish_track, 1, 0),
-            (self.btn_reopen, 1, 1),
-            (self.btn_redraw, 2, 0),
-            (self.btn_cancel, 2, 1),
-            (self.btn_confirm, 3, 0),
-            (self.btn_accept_next, 3, 1),
+            (self.btn_missing, 0, 0),
+            (self.btn_finish_track, 0, 1),
+            (self.btn_reopen, 1, 0),
+            (self.btn_cancel, 1, 1),
+            (self.btn_accept_next, 3, 0),
+            (self.btn_undo, 3, 1),
         )
         for button, row, column in actions:
             apply_workbench_action_button(button, expanding=True)
             button.setAutoDefault(False)
             button.setDefault(False)
             grid.addWidget(button, row, column)
-        grid.addWidget(self.btn_undo, 4, 0, 1, 2)
+        apply_workbench_action_button(self.btn_confirm, expanding=True)
+        self.btn_confirm.setObjectName("traceConfirmTrace")
+        self.btn_confirm.setAutoDefault(False)
+        self.btn_confirm.setDefault(False)
+        grid.addWidget(self.btn_confirm, 2, 0, 1, 2)
+        apply_workbench_action_button(self.btn_run_metrics, expanding=True)
+        self.btn_run_metrics.setAutoDefault(False)
+        self.btn_run_metrics.setDefault(False)
+        grid.addWidget(self.btn_run_metrics, 4, 0, 1, 2)
         side_layout.addLayout(grid)
+        self.lbl_run_outcome = QLabel("")
+        self.lbl_run_outcome.setWordWrap(True)
+        side_layout.addWidget(self.lbl_run_outcome)
         nav = QHBoxLayout()
         self.btn_prev = QPushButton("◀")
         self.btn_next = QPushButton("▶")
         self.spin_frame = QSpinBox()
         self.spin_frame.setRange(1, max(1, self.session.frame_count))
         self.spin_frame.setPrefix("Frame ")
+        self.spin_frame.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.spin_frame.setKeyboardTracking(False)
         self.btn_prev.setAutoDefault(False)
         self.btn_next.setAutoDefault(False)
         self.btn_prev.setDefault(False)
@@ -657,18 +686,16 @@ class TraceFilamentsDialog(QDialog):
         self.btn_finish_point.hide()
         self.btn_add.clicked.connect(self._add_track)
         self.btn_color.clicked.connect(self._recolor)
-        self.btn_rename.clicked.connect(self._rename)
-        self.btn_edit.clicked.connect(self._begin_or_confirm_guide)
         self.btn_missing.clicked.connect(lambda: self._run(self.session.mark_selected_missing))
         self.btn_finish_track.clicked.connect(
             lambda: self._run(self.session.finish_selected_tracking)
         )
         self.btn_reopen.clicked.connect(lambda: self._run(self.session.reopen_selected_tracking))
-        self.btn_redraw.clicked.connect(lambda: self._run(self.session.redraw))
         self.btn_cancel.clicked.connect(lambda: self._run(self.session.cancel_edit))
-        self.btn_confirm.clicked.connect(lambda: self._run(self.session.confirm_edit))
+        self.btn_confirm.clicked.connect(self._confirm_trace)
         self.btn_accept_next.clicked.connect(lambda: self._run(self.session.accept_and_next))
         self.btn_undo.clicked.connect(lambda: self._run(self.session.undo_last))
+        self.btn_run_metrics.clicked.connect(self._run_metrics_from_editor)
         self.btn_prev.clicked.connect(lambda: self._step(-1))
         self.btn_next.clicked.connect(lambda: self._step(1))
         self.btn_finish_point.clicked.connect(self._finish_from_canvas)
@@ -729,11 +756,11 @@ class TraceFilamentsDialog(QDialog):
         guide = self.session.reference_frame()
         extra = ""
         if guide is not None:
-            extra = f" · guide from frame {guide + 1} (source {guide})"
+            extra = f" · guide from frame {guide + 1}"
         unfinished = " · unfinished edit" if self.session.unfinished else ""
         self.lbl_status.setText(
-            f"Frame {self.session.frame_index + 1} / {self.session.frame_count}"
-            f" · source {self.session.frame_index} · {status}{extra}{unfinished}"
+            f"Frame {self.session.frame_index + 1} of {self.session.frame_count}"
+            f" · {status}{extra}{unfinished}"
         )
 
     def _update_controls(self) -> None:
@@ -744,15 +771,10 @@ class TraceFilamentsDialog(QDialog):
         finished = status == STATUS_FINISHED
         missing = status == STATUS_MISSING
         self.btn_add.setEnabled(not unfinished)
-        self.btn_rename.setEnabled(selected and not unfinished)
         self.btn_color.setEnabled(selected and not unfinished)
-        self.btn_edit.setEnabled(selected and not editing and not finished and not missing)
         self.btn_missing.setEnabled(selected and not unfinished and not finished)
         self.btn_finish_track.setEnabled(selected and not unfinished and not finished)
         self.btn_reopen.setEnabled(selected and not unfinished and finished)
-        self.btn_redraw.setEnabled(
-            editing or (selected and missing and not unfinished and not finished)
-        )
         self.btn_cancel.setEnabled(editing)
         self.btn_confirm.setEnabled(editing and len(self.session.draft_points) >= 2)
         self.btn_accept_next.setEnabled(self.session.has_eligible_pending())
@@ -762,7 +784,26 @@ class TraceFilamentsDialog(QDialog):
         self.btn_prev.setEnabled((not unfinished) and not at_start)
         self.btn_next.setEnabled((not unfinished) and not at_end)
         self.spin_frame.setEnabled(not unfinished)
-        self.list_tracks.setEnabled(not unfinished)
+        self.list_tracks.setEnabled(True)
+        setup = evaluate_manual_measurement_setup(
+            self.session.root,
+            self.session.sample_id,
+            document=self.session.document,
+        )
+        run_ready = bool(setup.eligible) and not unfinished
+        self.btn_run_metrics.setEnabled(run_ready)
+        if unfinished:
+            self.btn_run_metrics.setToolTip(
+                "Finish or cancel the unfinished trace before Run Metrics."
+            )
+        elif not setup.eligible:
+            self.btn_run_metrics.setToolTip(
+                setup.reason or "Manual measurement setup is incomplete."
+            )
+        else:
+            self.btn_run_metrics.setToolTip(
+                "Compute saved metrics for this sample. Does not run automatically."
+            )
         color = "#4fc3f7"
         if selected:
             for track in self.session.document.tracks:
@@ -833,11 +874,61 @@ class TraceFilamentsDialog(QDialog):
         self._run(lambda: self.session.add_named_track(name))
         self.edit_name.clear()
 
-    def _rename(self) -> None:
-        name = self.edit_name.text().strip()
-        if not name:
+    def _on_track_context_menu(self, pos) -> None:
+        item = self.list_tracks.itemAt(pos)
+        if item is None:
             return
-        self._run(lambda: self.session.rename_selected(name))
+        track_id = str(item.data(Qt.ItemDataRole.UserRole))
+        if self.session.unfinished and track_id != self.session.selected_track_id:
+            QMessageBox.warning(
+                self,
+                "Trace Filaments",
+                "Finish or cancel the unfinished trace before continuing.",
+            )
+            return
+        if not self.session.unfinished:
+            self._run(lambda: self.session.select_track(track_id))
+            if self.session.selected_track_id != track_id:
+                return
+        status = self.session.selected_status()
+        editing = self.session.editing
+        finished = status == STATUS_FINISHED
+        missing = status == STATUS_MISSING
+        menu = QMenu(self)
+        act_rename = menu.addAction("Rename…")
+        act_edit = menu.addAction("Edit Trace")
+        act_redraw = menu.addAction("Redraw Entire Trace")
+        act_rename.setEnabled(not self.session.unfinished)
+        act_edit.setEnabled(
+            (not editing) and (not finished) and (not missing)
+        )
+        act_redraw.setEnabled(
+            editing or (missing and not finished)
+        )
+        chosen = menu.exec(self.list_tracks.mapToGlobal(pos))
+        if chosen is act_rename:
+            self._rename_clicked_track()
+        elif chosen is act_edit:
+            self._begin_or_confirm_guide()
+        elif chosen is act_redraw:
+            self._run(self.session.redraw)
+
+    def _rename_clicked_track(self) -> None:
+        current = ""
+        if self.session.selected_track_id is not None:
+            for track in self.session.document.tracks:
+                if track.track_id == self.session.selected_track_id:
+                    current = track.name
+                    break
+        name, accepted = QInputDialog.getText(
+            self, "Rename Filament", "Filament name:", text=current
+        )
+        if not accepted:
+            return
+        cleaned = str(name).strip()
+        if not cleaned:
+            return
+        self._run(lambda: self.session.rename_selected(cleaned))
 
     def _recolor(self) -> None:
         color = QColorDialog.getColor(parent=self)
@@ -847,6 +938,60 @@ class TraceFilamentsDialog(QDialog):
 
     def _begin_or_confirm_guide(self) -> None:
         self._run(self.session.begin_edit)
+
+    def _confirm_trace(self) -> None:
+        self._run(self.session.confirm_edit)
+
+    def _workbench(self):
+        parent = self.parent()
+        while parent is not None:
+            if hasattr(parent, "run_metrics_for_sample_id"):
+                return parent
+            parent = parent.parent()
+        return None
+
+    def _run_metrics_from_editor(self) -> None:
+        if self.session.unfinished:
+            QMessageBox.warning(
+                self,
+                "Trace Filaments",
+                "Finish or cancel the unfinished trace before Run Metrics.",
+            )
+            return
+        self._save_measurement_settings()
+        setup = evaluate_manual_measurement_setup(
+            self.session.root,
+            self.session.sample_id,
+            document=self.session.document,
+        )
+        if not setup.eligible:
+            reason = setup.reason or "Manual measurement setup is incomplete."
+            self.lbl_measurement.setText(reason)
+            self.lbl_run_outcome.setText(reason)
+            QMessageBox.information(self, "Run Metrics", reason)
+            self._update_controls()
+            return
+        workbench = self._workbench()
+        if workbench is None:
+            message = "Open Trace Filaments from the workbench to Run Metrics."
+            self.lbl_run_outcome.setText(message)
+            QMessageBox.warning(self, "Run Metrics", message)
+            return
+        status = workbench.run_metrics_for_sample_id(
+            self.session.sample_id, show_dialog_on_block=True
+        )
+        self._refresh()
+        if status == "analyzed":
+            outcome = "Run Metrics finished."
+        elif status == "error":
+            outcome = "Run Metrics finished with errors."
+        elif status == "running":
+            outcome = "Run Metrics is already running."
+        else:
+            outcome = "Run Metrics could not start."
+        path = "Review results in Analysis > Manual Filament Orientation."
+        self.lbl_run_outcome.setText(f"{outcome} {path}")
+        QMessageBox.information(self, "Run Metrics", f"{outcome}\n{path}")
 
     def _on_canvas_click(self, x: float, y: float) -> None:
         if not self.session.editing:
@@ -888,7 +1033,7 @@ class TraceFilamentsDialog(QDialog):
         self._refresh()
 
     def _finish_from_canvas(self) -> None:
-        self._run(self.session.confirm_edit)
+        self._confirm_trace()
 
     def _delete_last_handle(self) -> None:
         if not self.session.editing or not self.session.draft_points:
@@ -897,7 +1042,8 @@ class TraceFilamentsDialog(QDialog):
 
     def _on_enter(self) -> None:
         if self.session.editing:
-            self._run(self.session.confirm_edit)
+            if len(self.session.draft_points) >= 2:
+                self._confirm_trace()
             return
         if self.session.has_eligible_pending():
             self._run(self.session.accept_and_next)
@@ -961,7 +1107,9 @@ class TraceFilamentsDialog(QDialog):
             document=self.session.document,
         )
         if not setup.eligible:
-            self.lbl_measurement.setText(setup.reason or "Manual measurement setup is incomplete.")
+            self.lbl_measurement.setText(
+                setup.reason or "Manual measurement setup is incomplete."
+            )
             return
         inputs = build_manual_measurement_freshness_inputs(
             self.session.root,

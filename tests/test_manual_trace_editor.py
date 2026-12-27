@@ -15,12 +15,28 @@ import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QInputDialog,
+    QMenu,
+    QMessageBox,
+)
 
+from actintrack_app.annotation_schema import build_sample_annotation
 from actintrack_app.condition_group_manager import create_condition_group
 from actintrack_app.gui import MainWindow
+from actintrack_app.manual_measurement_persistence import load_manual_measurement_snapshot
+from actintrack_app.manual_measurement_settings import (
+    SPACING_UNIT_PX,
+    ManualMeasurementSettings,
+    save_manual_measurement_settings,
+)
 from actintrack_app.manual_trace_decode import ManualTraceDecodeError, VerifiedVideoFrames
 from actintrack_app.manual_trace_dialog import TraceFilamentsDialog
+from actintrack_app.metadata import save_sample_crop_annotation
+from actintrack_app.scientific_annotations import CellRegion, CutoffBoundary, NucleusReference
+from actintrack_app.utils import CROP_METADATA_JSON, METADATA_DIR
 from actintrack_app.manual_trace_session import ManualTraceSession
 from actintrack_app.manual_trace_view import LetterboxView, oriented_to_raw_point, raw_to_oriented_points
 from actintrack_app.manual_track_persistence import load_manual_tracks
@@ -33,7 +49,12 @@ from actintrack_app.manual_tracks import (
     stored_decision,
 )
 from actintrack_app.media_capabilities import SampleMediaType
-from actintrack_app.orientation import OrientationState, apply_orientation, oriented_frame_size
+from actintrack_app.orientation import (
+    OrientationState,
+    RectROI,
+    apply_orientation,
+    oriented_frame_size,
+)
 from actintrack_app.project_manager import create_project_structure
 from actintrack_app.sample_service import create_sample_from_data
 
@@ -379,12 +400,26 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         list_color = dialog.list_tracks.grab().toImage().pixelColor(12, 12)
         self.assertLess(list_color.lightness(), 80)
         self.assertIn("color:", dialog.styleSheet())
-        self.assertIn("Frame 1 / 4", dialog.lbl_status.text())
-        self.assertIn("source 0", dialog.lbl_status.text())
+        self.assertIn("Frame 1 of 4", dialog.lbl_status.text())
+        self.assertNotIn("source 0", dialog.lbl_status.text())
         self.assertEqual(dialog.spin_frame.value(), 1)
+        self.assertEqual(
+            dialog.spin_frame.buttonSymbols(),
+            QAbstractSpinBox.ButtonSymbols.NoButtons,
+        )
+        self.assertEqual(dialog.btn_add.text(), "Add Filament")
+        self.assertEqual(dialog.btn_confirm.text(), "Confirm Trace")
+        self.assertFalse(hasattr(dialog, "btn_rename"))
+        self.assertFalse(hasattr(dialog, "btn_edit"))
+        self.assertFalse(hasattr(dialog, "btn_redraw"))
+        self.assertEqual(dialog.lbl_spacing.text(), "Sample spacing")
+        self.assertIn("5 px", dialog.lbl_spacing_help.text())
+        self.assertEqual(dialog.edit_spacing.text(), "")
+        self.assertEqual(dialog.chk_restrict_region.text(), "Limit to analysis region")
         self.assertFalse(dialog.btn_accept_next.isEnabled())
         self.assertFalse(dialog.btn_undo.isEnabled())
         self.assertFalse(dialog.btn_confirm.isEnabled())
+        self.assertFalse(dialog.btn_run_metrics.isEnabled())
         dialog.edit_name.setText("Cable 1")
         dialog._add_track()
         QApplication.processEvents()
@@ -393,7 +428,6 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         self.assertFalse(item.icon().isNull())
         self.assertNotIn("#", item.text())
         self.assertTrue(dialog.btn_undo.isEnabled())
-        self.assertTrue(dialog.btn_edit.isEnabled())
         self.assertFalse(dialog.btn_reopen.isEnabled())
         dialog.session.begin_edit()
         dialog._refresh()
@@ -401,6 +435,8 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         self.assertFalse(dialog.btn_add.isEnabled())
         self.assertFalse(dialog.btn_next.isEnabled())
         self.assertFalse(dialog.btn_finish_point.isVisible())
+        self.assertFalse(dialog.btn_confirm.isEnabled())
+        self.assertFalse(dialog.btn_run_metrics.isEnabled())
 
     def test_mouse_place_drag_insert_delete_translate_redraw_and_finish(self) -> None:
         root, sample_id, stored = self._workspace_with_video()
@@ -460,7 +496,8 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         )
         QApplication.processEvents()
         self.assertAlmostEqual(dialog.session.draft_points[0][0], before[0][0] + 4.0, delta=1.5)
-        QTest.mouseClick(dialog.btn_redraw, Qt.MouseButton.LeftButton)
+        dialog.session.redraw()
+        dialog._refresh()
         QApplication.processEvents()
         self.assertEqual(dialog.session.draft_points, [])
         self.assertFalse(dialog.btn_finish_point.isVisible())
@@ -529,8 +566,8 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         QTest.keyClick(dialog, Qt.Key.Key_Right)
         QApplication.processEvents()
         self.assertEqual(dialog.session.frame_index, 1)
-        self.assertIn("Frame 2 / 4", dialog.lbl_status.text())
-        self.assertIn("source 1", dialog.lbl_status.text())
+        self.assertIn("Frame 2 of 4", dialog.lbl_status.text())
+        self.assertNotIn("source 1", dialog.lbl_status.text())
 
     def test_invalid_edit_and_decode_failure_do_not_keep_stale_frame(self) -> None:
         root, sample_id, stored = self._workspace_with_video()
@@ -576,8 +613,6 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         dialog.session.set_frame(1)
         dialog._refresh()
         self.assertEqual(dialog.session.selected_status(), STATUS_MISSING)
-        self.assertTrue(dialog.btn_redraw.isEnabled())
-        self.assertFalse(dialog.btn_edit.isEnabled())
         dialog.session.redraw()
         dialog._refresh()
         self.assertTrue(dialog.session.editing)
@@ -595,3 +630,136 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         decision = stored_decision(get_track(loaded, dialog.session.selected_track_id), 1)
         assert decision is not None
         self.assertEqual(decision.status, STATUS_CONFIRMED)
+
+    def _context_action(self, dialog: TraceFilamentsDialog, row: int, label: str):
+        item = dialog.list_tracks.item(row)
+        pos = dialog.list_tracks.visualItemRect(item).center()
+
+        def _choose(menu, *_args, **_kwargs):
+            for action in menu.actions():
+                if action.text() == label:
+                    return action
+            return None
+
+        with patch.object(QMenu, "exec", _choose):
+            dialog._on_track_context_menu(pos)
+        QApplication.processEvents()
+
+    def test_context_actions_target_clicked_row_and_keep_unfinished_edits(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        dialog.session.add_named_track("Cable A")
+        dialog.session.add_named_track("Cable B")
+        dialog._refresh()
+        with patch.object(QInputDialog, "getText", return_value=("Renamed B", True)):
+            self._context_action(dialog, 1, "Rename…")
+        loaded = load_manual_tracks(root, sample_id)
+        assert loaded is not None
+        self.assertEqual(loaded.tracks[1].name, "Renamed B")
+        self.assertEqual(dialog.session.selected_track_id, loaded.tracks[1].track_id)
+        self._context_action(dialog, 0, "Edit Trace")
+        self.assertTrue(dialog.session.editing)
+        dialog.session.add_point(8.0, 8.0)
+        dialog.session.add_point(20.0, 16.0)
+        dialog._refresh()
+        draft = list(dialog.session.draft_points)
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Ok):
+            self._context_action(dialog, 1, "Redraw Entire Trace")
+        self.assertTrue(dialog.session.editing)
+        self.assertEqual(dialog.session.draft_points, draft)
+        self.assertEqual(dialog.session.selected_track_id, loaded.tracks[0].track_id)
+        self._context_action(dialog, 0, "Redraw Entire Trace")
+        self.assertEqual(dialog.session.draft_points, [])
+        self.assertTrue(dialog.session.editing)
+
+    def test_frame_entry_and_previous_next_navigation(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        QTest.mouseClick(dialog.btn_next, Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+        self.assertEqual(dialog.session.frame_index, 1)
+        dialog.spin_frame.setValue(4)
+        QApplication.processEvents()
+        self.assertEqual(dialog.session.frame_index, 3)
+        QTest.mouseClick(dialog.btn_prev, Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+        self.assertEqual(dialog.session.frame_index, 2)
+        self.assertIn("Frame 3 of 4", dialog.lbl_status.text())
+
+    def _annotate_for_manual_metrics(self, root: Path, sample_id: str, stored: Path) -> None:
+        row_group = "WT"
+        crop = RectROI(8, 8, 48, 32)
+        ann = build_sample_annotation(
+            sample_id=sample_id,
+            group=row_group,
+            batch_name=stored.stem,
+            batch_id="",
+            original_file=stored.name,
+            stored_raw_path=str(stored.relative_to(root)),
+            reference_frame_index=0,
+            orientation=OrientationState(),
+            roi=crop,
+            original_dimensions={"width": 64, "height": 48},
+            oriented_dimensions={"width": 64, "height": 48},
+            review_status="approved",
+            nucleus_reference=NucleusReference(x=20.0, y=36.0),
+            cutoff_boundary=CutoffBoundary(y=36.0),
+            cell_region=CellRegion.from_rect(crop),
+        )
+        save_sample_crop_annotation(root / METADATA_DIR / CROP_METADATA_JSON, sample_id, ann)
+
+    def test_confirm_does_not_run_metrics_then_explicit_run_reports_analysis_path(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        self._annotate_for_manual_metrics(root, sample_id, stored)
+        window = self._open_window(root)
+        window.show()
+        QApplication.processEvents()
+        try:
+            row = window._sample_row_for_id(sample_id)
+            window._set_active_sample(row)
+            window._load_sample_data_context()
+            QApplication.processEvents()
+            dialog = TraceFilamentsDialog(
+                window,
+                root=root,
+                sample_id=sample_id,
+                video_path=stored,
+                orientation=OrientationState(),
+            )
+            dialog.show()
+            QApplication.processEvents()
+            dialog.session.add_named_track("Cable")
+            dialog.session.begin_edit()
+            dialog.session.add_point(10.0, 12.0)
+            dialog.session.add_point(28.0, 20.0)
+            dialog._refresh()
+            self.assertTrue(dialog.btn_confirm.isEnabled())
+            dialog.canvas.setFocus()
+            QTest.keyClick(dialog, Qt.Key.Key_Return)
+            QApplication.processEvents()
+            self.assertFalse(dialog.session.editing)
+            self.assertIsNone(load_manual_measurement_snapshot(root, sample_id))
+            self.assertFalse(dialog.btn_run_metrics.isEnabled())
+            self.assertIn("spacing", dialog.lbl_measurement.text().lower())
+            dialog.edit_spacing.setText("5")
+            dialog._save_measurement_settings()
+            save_manual_measurement_settings(
+                root,
+                sample_id,
+                ManualMeasurementSettings(5.0, SPACING_UNIT_PX, True),
+            )
+            dialog._refresh()
+            self.assertTrue(dialog.btn_run_metrics.isEnabled())
+            with patch.object(
+                QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok
+            ) as info:
+                QTest.mouseClick(dialog.btn_run_metrics, Qt.MouseButton.LeftButton)
+                QApplication.processEvents()
+            snapshot = load_manual_measurement_snapshot(root, sample_id)
+            self.assertIsNotNone(snapshot)
+            self.assertIn("Analysis > Manual Filament Orientation", dialog.lbl_run_outcome.text())
+            self.assertTrue(info.called)
+            dialog.session.cancel_edit()
+            dialog.close()
+        finally:
+            window.close()
