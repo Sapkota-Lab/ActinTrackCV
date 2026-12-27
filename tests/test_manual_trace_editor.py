@@ -12,7 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -337,3 +338,217 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
                 frame_count=4,
             )
         self.assertIn("raw size", str(raised.exception))
+
+    def _widget_point(self, dialog: TraceFilamentsDialog, raw: tuple[float, float]) -> QPoint:
+        view = dialog.canvas.view()
+        assert view is not None
+        oriented = raw_to_oriented_points(
+            (raw,),
+            raw_width=dialog.session.raw_width,
+            raw_height=dialog.session.raw_height,
+            orientation=dialog._orientation,
+        )[0]
+        wx, wy = view.oriented_to_widget(*oriented)
+        return QPoint(int(round(wx)), int(round(wy)))
+
+    def _click_raw(self, dialog: TraceFilamentsDialog, raw: tuple[float, float]) -> None:
+        QTest.mouseClick(
+            dialog.canvas,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            self._widget_point(dialog, raw),
+        )
+        QApplication.processEvents()
+
+    def test_polished_pane_labels_swatches_and_disabled_states(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        side = dialog.list_tracks.parentWidget()
+        assert side is not None
+        self.assertEqual(side.width(), 255)
+        self.assertIn("QListWidget", dialog.styleSheet())
+        self.assertIn("QLineEdit", dialog.styleSheet())
+        self.assertIn("QLabel", dialog.styleSheet())
+        list_color = dialog.list_tracks.grab().toImage().pixelColor(12, 12)
+        self.assertLess(list_color.lightness(), 80)
+        self.assertIn("color:", dialog.styleSheet())
+        self.assertIn("Frame 1 / 4", dialog.lbl_status.text())
+        self.assertIn("source 0", dialog.lbl_status.text())
+        self.assertEqual(dialog.spin_frame.value(), 1)
+        self.assertFalse(dialog.btn_accept_next.isEnabled())
+        self.assertFalse(dialog.btn_undo.isEnabled())
+        self.assertFalse(dialog.btn_confirm.isEnabled())
+        dialog.edit_name.setText("Cable 1")
+        dialog._add_track()
+        QApplication.processEvents()
+        item = dialog.list_tracks.item(0)
+        self.assertEqual(item.text(), "Cable 1")
+        self.assertFalse(item.icon().isNull())
+        self.assertNotIn("#", item.text())
+        self.assertTrue(dialog.btn_undo.isEnabled())
+        self.assertTrue(dialog.btn_edit.isEnabled())
+        self.assertFalse(dialog.btn_reopen.isEnabled())
+        dialog.session.begin_edit()
+        dialog._refresh()
+        self.assertTrue(dialog.btn_cancel.isEnabled())
+        self.assertFalse(dialog.btn_add.isEnabled())
+        self.assertFalse(dialog.btn_next.isEnabled())
+        self.assertFalse(dialog.btn_finish_point.isVisible())
+
+    def test_mouse_place_drag_insert_delete_translate_redraw_and_finish(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        dialog.session.add_named_track("Cable")
+        dialog._refresh()
+        dialog.session.begin_edit()
+        dialog._refresh()
+        points = ((10.0, 12.0), (28.0, 20.0), (40.0, 30.0))
+        for raw in points:
+            self._click_raw(dialog, raw)
+        self.assertEqual(len(dialog.session.draft_points), 3)
+        self.assertTrue(dialog.btn_finish_point.isVisible())
+        last = self._widget_point(dialog, dialog.session.draft_points[-1])
+        finish_pos = dialog.btn_finish_point.pos()
+        self.assertGreater(
+            (finish_pos.x() - last.x()) ** 2 + (finish_pos.y() - last.y()) ** 2,
+            16,
+        )
+        handle = self._widget_point(dialog, dialog.session.draft_points[1])
+        QTest.mousePress(dialog.canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, handle)
+        moved = self._widget_point(dialog, (30.0, 24.0))
+        QTest.mouseMove(dialog.canvas, moved)
+        QTest.mouseRelease(dialog.canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, moved)
+        QApplication.processEvents()
+        self.assertAlmostEqual(dialog.session.draft_points[1][0], 30.0, delta=1.5)
+        mid_raw = (
+            (dialog.session.draft_points[0][0] + dialog.session.draft_points[1][0]) / 2.0,
+            (dialog.session.draft_points[0][1] + dialog.session.draft_points[1][1]) / 2.0,
+        )
+        self._click_raw(dialog, mid_raw)
+        self.assertEqual(len(dialog.session.draft_points), 4)
+        delete_at = self._widget_point(dialog, dialog.session.draft_points[1])
+        QTest.mouseClick(
+            dialog.canvas,
+            Qt.MouseButton.RightButton,
+            Qt.KeyboardModifier.NoModifier,
+            delete_at,
+        )
+        QApplication.processEvents()
+        self.assertEqual(len(dialog.session.draft_points), 3)
+        before = list(dialog.session.draft_points)
+        start = self._widget_point(dialog, before[0])
+        QTest.mousePress(
+            dialog.canvas,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+            start,
+        )
+        shifted = self._widget_point(dialog, (before[0][0] + 4.0, before[0][1] + 3.0))
+        QTest.mouseMove(dialog.canvas, shifted)
+        QTest.mouseRelease(
+            dialog.canvas,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+            shifted,
+        )
+        QApplication.processEvents()
+        self.assertAlmostEqual(dialog.session.draft_points[0][0], before[0][0] + 4.0, delta=1.5)
+        QTest.mouseClick(dialog.btn_redraw, Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+        self.assertEqual(dialog.session.draft_points, [])
+        self.assertFalse(dialog.btn_finish_point.isVisible())
+        self._click_raw(dialog, (12.0, 12.0))
+        self._click_raw(dialog, (26.0, 18.0))
+        QTest.mouseClick(dialog.btn_finish_point, Qt.MouseButton.LeftButton)
+        QApplication.processEvents()
+        self.assertFalse(dialog.session.editing)
+        self.assertFalse(dialog.btn_finish_point.isVisible())
+        loaded = load_manual_tracks(root, sample_id)
+        assert loaded is not None
+        decision = stored_decision(get_track(loaded, dialog.session.selected_track_id), 0)
+        assert decision is not None
+        self.assertEqual(decision.status, STATUS_CONFIRMED)
+
+    def test_zoom_pan_and_keyboard_focus(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        dialog.session.add_named_track("Cable")
+        dialog._refresh()
+        dialog.canvas.setFocus()
+        QApplication.processEvents()
+        self.assertTrue(dialog.canvas.hasFocus())
+        center = dialog.canvas.rect().center()
+        wheel = QWheelEvent(
+            QPointF(center),
+            QPointF(dialog.canvas.mapToGlobal(center)),
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        QApplication.sendEvent(dialog.canvas, wheel)
+        QApplication.processEvents()
+        self.assertGreater(dialog.canvas._zoom, 1.0)
+        pan_start = QPoint(8, 8)
+        QTest.mousePress(
+            dialog.canvas,
+            Qt.MouseButton.MiddleButton,
+            Qt.KeyboardModifier.NoModifier,
+            pan_start,
+        )
+        QTest.mouseMove(dialog.canvas, QPoint(28, 18))
+        QTest.mouseRelease(
+            dialog.canvas,
+            Qt.MouseButton.MiddleButton,
+            Qt.KeyboardModifier.NoModifier,
+            QPoint(28, 18),
+        )
+        QApplication.processEvents()
+        self.assertNotEqual((dialog.canvas._pan_x, dialog.canvas._pan_y), (0.0, 0.0))
+        dialog.session.begin_edit()
+        dialog._refresh()
+        self._click_raw(dialog, (16.0, 14.0))
+        self.assertEqual(len(dialog.session.draft_points), 1)
+        self.assertAlmostEqual(dialog.session.draft_points[0][0], 16.0, delta=1.5)
+        dialog.edit_name.setFocus()
+        QTest.keyClick(dialog.edit_name, Qt.Key.Key_Right)
+        QApplication.processEvents()
+        self.assertEqual(dialog.session.frame_index, 0)
+        dialog.canvas.setFocus()
+        dialog.session.cancel_edit()
+        dialog._refresh()
+        QTest.keyClick(dialog, Qt.Key.Key_Right)
+        QApplication.processEvents()
+        self.assertEqual(dialog.session.frame_index, 1)
+        self.assertIn("Frame 2 / 4", dialog.lbl_status.text())
+        self.assertIn("source 1", dialog.lbl_status.text())
+
+    def test_invalid_edit_and_decode_failure_do_not_keep_stale_frame(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        dialog.session.add_named_track("Cable")
+        dialog.session.begin_edit()
+        dialog.session.add_point(8.0, 8.0)
+        dialog.session.add_point(20.0, 16.0)
+        dialog.session.confirm_edit()
+        dialog._refresh()
+        confirmed = dialog.canvas._oriented.copy()
+        dialog.session.begin_edit()
+        dialog.session.redraw()
+        dialog._refresh()
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Ok):
+            dialog._run(dialog.session.confirm_edit)
+        self.assertTrue(dialog.session.editing)
+        self.assertEqual(dialog.session.draft_points, [])
+        self.assertEqual(dialog.canvas._overlays[0].points, ())
+        with patch.object(
+            dialog._reader,
+            "frame",
+            side_effect=ManualTraceDecodeError("decode failed"),
+        ), patch.object(QMessageBox, "critical", return_value=QMessageBox.StandardButton.Ok):
+            dialog._refresh()
+        self.assertIsNone(dialog.canvas._oriented)
+        self.assertIsNone(dialog.canvas._pixmap)
+        self.assertFalse(np.array_equal(confirmed, np.zeros_like(confirmed)))

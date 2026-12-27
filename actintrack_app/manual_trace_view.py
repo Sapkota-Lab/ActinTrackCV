@@ -42,6 +42,8 @@ class LetterboxView:
         widget_width: int,
         widget_height: int,
         zoom: float = 1.0,
+        pan_x: float = 0.0,
+        pan_y: float = 0.0,
     ) -> "LetterboxView":
         width = max(1, int(image_width))
         height = max(1, int(image_height))
@@ -57,8 +59,8 @@ class LetterboxView:
             widget_width=view_w,
             widget_height=view_h,
             scale=scale,
-            offset_x=(view_w - disp_w) / 2.0,
-            offset_y=(view_h - disp_h) / 2.0,
+            offset_x=(view_w - disp_w) / 2.0 + float(pan_x),
+            offset_y=(view_h - disp_h) / 2.0 + float(pan_y),
         )
 
     def widget_to_oriented(self, wx: float, wy: float) -> tuple[float, float] | None:

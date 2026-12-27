@@ -11,11 +11,21 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from PyQt6.QtCore import QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
+from PyQt6.QtGui import (
+    QColor,
+    QIcon,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QPixmap,
+    QWheelEvent,
+)
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QColorDialog,
     QDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -30,7 +40,16 @@ from PyQt6.QtWidgets import (
 
 from actintrack_app.gui_canvas import numpy_bgr_to_qimage
 from actintrack_app.gui_styles import (
+    COLOR_CONTROL_BACKGROUND,
+    COLOR_CONTROL_BACKGROUND_DISABLED,
+    COLOR_CONTROL_BORDER,
     COLOR_CONTROL_TEXT,
+    COLOR_CONTROL_TEXT_DISABLED,
+    COLOR_EXPLORER_BACKGROUND,
+    COLOR_EXPLORER_SELECTION,
+    COLOR_FIELD_BACKGROUND,
+    COLOR_FIELD_BORDER,
+    COLOR_FIELD_TEXT,
     COLOR_WORKSPACE_BACKGROUND,
     apply_workbench_action_button,
 )
@@ -42,25 +61,110 @@ from actintrack_app.manual_trace_view import (
     oriented_to_raw_point,
     raw_to_oriented_points,
 )
-from actintrack_app.manual_tracks import STATUS_PENDING, ManualTrackError
+from actintrack_app.manual_tracks import (
+    STATUS_CONFIRMED,
+    STATUS_FINISHED,
+    STATUS_MISSING,
+    STATUS_NOT_STARTED,
+    STATUS_PENDING,
+    ManualTrackError,
+)
 from actintrack_app.orientation import OrientationState, apply_orientation, oriented_frame_size
 
 if TYPE_CHECKING:
     from actintrack_app.gui import MainWindow
 
 HANDLE_RADIUS_PX = 7.0
-FINISH_RADIUS_PX = 10.0
+TRACE_SIDE_PANE_WIDTH = 255
+TRACE_DIALOG_OBJECT_NAME = "traceFilamentsDialog"
+TRACE_SIDE_PANE_OBJECT_NAME = "traceFilamentsSidePane"
+FINISH_BUTTON_OFFSET = (16, -28)
+STATUS_LABELS = {
+    STATUS_NOT_STARTED: "not started",
+    STATUS_PENDING: "pending",
+    STATUS_CONFIRMED: "confirmed",
+    STATUS_MISSING: "missing",
+    STATUS_FINISHED: "finished",
+}
+
+
+def _trace_dialog_stylesheet() -> str:
+    return f"""
+QDialog#{TRACE_DIALOG_OBJECT_NAME} {{
+    background-color: {COLOR_WORKSPACE_BACKGROUND};
+    color: {COLOR_CONTROL_TEXT};
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QWidget#{TRACE_SIDE_PANE_OBJECT_NAME} {{
+    background-color: {COLOR_WORKSPACE_BACKGROUND};
+    color: {COLOR_CONTROL_TEXT};
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QLabel {{
+    color: {COLOR_FIELD_TEXT};
+    background-color: transparent;
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QListWidget {{
+    background-color: {COLOR_EXPLORER_BACKGROUND};
+    color: {COLOR_CONTROL_TEXT};
+    border: 1px solid {COLOR_CONTROL_BORDER};
+    outline: none;
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QListWidget::item {{
+    color: {COLOR_CONTROL_TEXT};
+    padding: 3px 4px;
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QListWidget::item:selected {{
+    background-color: {COLOR_EXPLORER_SELECTION};
+    color: {COLOR_FIELD_TEXT};
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QLineEdit,
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QSpinBox {{
+    background-color: {COLOR_FIELD_BACKGROUND};
+    color: {COLOR_FIELD_TEXT};
+    border: 1px solid {COLOR_FIELD_BORDER};
+    padding: 2px 4px;
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QPushButton#traceColorSwatch {{
+    border: 1px solid {COLOR_CONTROL_BORDER};
+    min-width: 18px;
+    max-width: 18px;
+    min-height: 18px;
+    max-height: 18px;
+    padding: 0px;
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QPushButton#traceFinishPoint {{
+    background-color: {COLOR_CONTROL_BACKGROUND};
+    color: {COLOR_FIELD_TEXT};
+    border: 1px solid {COLOR_CONTROL_BORDER};
+    padding: 2px 8px;
+}}
+QDialog#{TRACE_DIALOG_OBJECT_NAME} QPushButton:disabled {{
+    color: {COLOR_CONTROL_TEXT_DISABLED};
+    background-color: {COLOR_CONTROL_BACKGROUND_DISABLED};
+}}
+"""
+
+
+def _status_text(status: str | None) -> str:
+    if not status:
+        return "no track"
+    return STATUS_LABELS.get(status, status.replace("_", " "))
+
+
+def _swatch_icon(color: str) -> QIcon:
+    pixmap = QPixmap(12, 12)
+    pixmap.fill(QColor(color))
+    return QIcon(pixmap)
 
 
 class TraceCanvas(QWidget):
-    """Large oriented-frame canvas with letterbox and zoom mapping."""
+    """Large oriented-frame canvas with letterbox, zoom, and pan mapping."""
 
     point_clicked = pyqtSignal(float, float)
     handle_moved = pyqtSignal(int, float, float)
     handle_deleted = pyqtSignal(int)
     insert_requested = pyqtSignal(int, float, float)
     trace_dragged = pyqtSignal(float, float)
-    finish_requested = pyqtSignal()
+    view_changed = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -70,6 +174,8 @@ class TraceCanvas(QWidget):
         self._oriented: np.ndarray | None = None
         self._pixmap: QPixmap | None = None
         self._zoom = 1.0
+        self._pan_x = 0.0
+        self._pan_y = 0.0
         self._overlays: tuple = ()
         self._editing = False
         self._raw_width = 1
@@ -77,7 +183,9 @@ class TraceCanvas(QWidget):
         self._orientation = OrientationState()
         self._drag_handle: int | None = None
         self._drag_trace = False
+        self._panning = False
         self._last_raw: tuple[float, float] | None = None
+        self._last_pan: tuple[float, float] | None = None
         self.setStyleSheet(f"background-color: {COLOR_WORKSPACE_BACKGROUND};")
 
     def set_frame(
@@ -95,11 +203,20 @@ class TraceCanvas(QWidget):
         qimg = numpy_bgr_to_qimage(oriented)
         self._pixmap = QPixmap.fromImage(qimg)
         self.update()
+        self.view_changed.emit()
+
+    def clear_frame(self) -> None:
+        self._oriented = None
+        self._pixmap = None
+        self._overlays = ()
+        self.update()
+        self.view_changed.emit()
 
     def set_overlays(self, overlays: tuple, *, editing: bool) -> None:
         self._overlays = overlays
         self._editing = editing
         self.update()
+        self.view_changed.emit()
 
     def view(self) -> LetterboxView | None:
         if self._oriented is None:
@@ -111,7 +228,22 @@ class TraceCanvas(QWidget):
             widget_width=self.width(),
             widget_height=self.height(),
             zoom=self._zoom,
+            pan_x=self._pan_x,
+            pan_y=self._pan_y,
         )
+
+    def last_point_widget(self) -> tuple[float, float] | None:
+        overlay = self._selected_overlay()
+        view = self.view()
+        if overlay is None or view is None or len(overlay.points) < 2:
+            return None
+        x, y = raw_to_oriented_points(
+            overlay.points[-1:],
+            raw_width=self._raw_width,
+            raw_height=self._raw_height,
+            orientation=self._orientation,
+        )[0]
+        return view.oriented_to_widget(x, y)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -131,17 +263,30 @@ class TraceCanvas(QWidget):
         for overlay in self._overlays:
             self._paint_overlay(painter, view, overlay)
 
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.view_changed.emit()
+
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
         delta = event.angleDelta().y()
         if delta == 0:
             return
         factor = 1.15 if delta > 0 else 1.0 / 1.15
         self._zoom = min(8.0, max(1.0, self._zoom * factor))
+        self._clamp_pan()
         self.update()
+        self.view_changed.emit()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._panning = True
+            self._last_pan = (event.position().x(), event.position().y())
+            return
         raw = self._event_raw(event)
         if raw is None:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._panning = True
+                self._last_pan = (event.position().x(), event.position().y())
             return
         if self._editing and event.button() == Qt.MouseButton.RightButton:
             handle = self._hit_handle(event.position().x(), event.position().y())
@@ -154,9 +299,6 @@ class TraceCanvas(QWidget):
             handle = self._hit_handle(event.position().x(), event.position().y())
             if handle is not None:
                 self._drag_handle = handle
-                return
-            if self._near_last_point(event.position().x(), event.position().y()):
-                self.finish_requested.emit()
                 return
             segment = self._hit_segment(event.position().x(), event.position().y())
             if segment is not None:
@@ -173,6 +315,16 @@ class TraceCanvas(QWidget):
         self.point_clicked.emit(raw[0], raw[1])
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._panning and self._last_pan is not None:
+            dx = event.position().x() - self._last_pan[0]
+            dy = event.position().y() - self._last_pan[1]
+            self._pan_x += dx
+            self._pan_y += dy
+            self._last_pan = (event.position().x(), event.position().y())
+            self._clamp_pan()
+            self.update()
+            self.view_changed.emit()
+            return
         raw = self._event_raw(event)
         if raw is None:
             return
@@ -186,7 +338,29 @@ class TraceCanvas(QWidget):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         self._drag_handle = None
         self._drag_trace = False
+        self._panning = False
         self._last_raw = None
+        self._last_pan = None
+
+    def _clamp_pan(self) -> None:
+        if self._oriented is None:
+            self._pan_x = 0.0
+            self._pan_y = 0.0
+            return
+        height, width = self._oriented.shape[:2]
+        fitted = LetterboxView.fit(
+            image_width=width,
+            image_height=height,
+            widget_width=self.width(),
+            widget_height=self.height(),
+            zoom=self._zoom,
+        )
+        disp_w = fitted.image_width * fitted.scale
+        disp_h = fitted.image_height * fitted.scale
+        max_x = max(0.0, (disp_w - self.width()) / 2.0 + 24.0)
+        max_y = max(0.0, (disp_h - self.height()) / 2.0 + 24.0)
+        self._pan_x = min(max(self._pan_x, -max_x), max_x)
+        self._pan_y = min(max(self._pan_y, -max_y), max_y)
 
     def _paint_overlay(self, painter: QPainter, view: LetterboxView, overlay) -> None:
         if len(overlay.points) < 1:
@@ -255,22 +429,8 @@ class TraceCanvas(QWidget):
                 return index
         return None
 
-    def _near_last_point(self, wx: float, wy: float) -> bool:
-        overlay = self._selected_overlay()
-        view = self.view()
-        if overlay is None or view is None or len(overlay.points) < 2:
-            return False
-        x, y = raw_to_oriented_points(
-            overlay.points[-1:],
-            raw_width=self._raw_width,
-            raw_height=self._raw_height,
-            orientation=self._orientation,
-        )[0]
-        hx, hy = view.oriented_to_widget(x, y)
-        return (hx - wx) ** 2 + (hy - wy) ** 2 <= FINISH_RADIUS_PX ** 2
-
     def _hit_trace(self, wx: float, wy: float) -> bool:
-        return self._hit_handle(wx, wy) is not None or self._selected_overlay() is not None
+        return self._hit_handle(wx, wy) is not None or self._hit_segment(wx, wy) is not None
 
     def _hit_segment(self, wx: float, wy: float) -> int | None:
         overlay = self._selected_overlay()
@@ -308,12 +468,11 @@ class TraceFilamentsDialog(QDialog):
         orientation: OrientationState,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName(TRACE_DIALOG_OBJECT_NAME)
         self.setWindowTitle("Trace Filaments")
         self.setModal(True)
         self.resize(1180, 760)
-        self.setStyleSheet(
-            f"QDialog {{ background-color: {COLOR_WORKSPACE_BACKGROUND}; color: {COLOR_CONTROL_TEXT}; }}"
-        )
+        self.setStyleSheet(_trace_dialog_stylesheet())
         self._orientation = orientation
         self._reader = VerifiedVideoFrames(video_path)
         raw_width, raw_height = self._reader.raw_size
@@ -379,59 +538,88 @@ class TraceFilamentsDialog(QDialog):
         layout = QHBoxLayout(self)
         self.canvas = TraceCanvas(self)
         layout.addWidget(self.canvas, stretch=1)
-        side = QVBoxLayout()
+        side = QWidget(self)
+        side.setObjectName(TRACE_SIDE_PANE_OBJECT_NAME)
+        side.setFixedWidth(TRACE_SIDE_PANE_WIDTH)
+        side_layout = QVBoxLayout(side)
+        side_layout.setContentsMargins(8, 8, 8, 8)
+        side_layout.setSpacing(6)
         self.lbl_status = QLabel("")
         self.lbl_status.setWordWrap(True)
-        side.addWidget(self.lbl_status)
+        side_layout.addWidget(self.lbl_status)
         self.list_tracks = QListWidget()
         self.list_tracks.currentItemChanged.connect(self._on_track_selected)
-        side.addWidget(self.list_tracks, stretch=1)
+        side_layout.addWidget(self.list_tracks, stretch=1)
+        name_row = QHBoxLayout()
         self.edit_name = QLineEdit()
         self.edit_name.setPlaceholderText("Track name")
-        side.addWidget(self.edit_name)
-        row = QHBoxLayout()
+        self.btn_color = QPushButton("")
+        self.btn_color.setObjectName("traceColorSwatch")
+        self.btn_color.setToolTip("Track color")
+        self.btn_color.setAutoDefault(False)
+        self.btn_color.setDefault(False)
+        name_row.addWidget(self.edit_name, stretch=1)
+        name_row.addWidget(self.btn_color)
+        side_layout.addLayout(name_row)
+        track_row = QHBoxLayout()
         self.btn_add = QPushButton("Add Track")
-        self.btn_color = QPushButton("Color")
         self.btn_rename = QPushButton("Rename")
-        for button in (self.btn_add, self.btn_color, self.btn_rename):
-            apply_workbench_action_button(button)
+        for button in (self.btn_add, self.btn_rename):
+            apply_workbench_action_button(button, expanding=True)
             button.setAutoDefault(False)
             button.setDefault(False)
-            row.addWidget(button)
-        side.addLayout(row)
-        self.btn_edit = QPushButton("Edit / Confirm Guide")
+            track_row.addWidget(button)
+        side_layout.addLayout(track_row)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        self.btn_edit = QPushButton("Edit Guide")
         self.btn_missing = QPushButton("Missing")
-        self.btn_finish_track = QPushButton("Finish Tracking")
+        self.btn_finish_track = QPushButton("Finish Track")
         self.btn_reopen = QPushButton("Reopen")
         self.btn_redraw = QPushButton("Redraw")
         self.btn_cancel = QPushButton("Cancel Edit")
         self.btn_confirm = QPushButton("Confirm")
-        for button in (
-            self.btn_edit,
-            self.btn_missing,
-            self.btn_finish_track,
-            self.btn_reopen,
-            self.btn_redraw,
-            self.btn_cancel,
-            self.btn_confirm,
-        ):
-            apply_workbench_action_button(button)
+        self.btn_accept_next = QPushButton("Accept & Next")
+        self.btn_undo = QPushButton("Undo")
+        actions = (
+            (self.btn_edit, 0, 0),
+            (self.btn_missing, 0, 1),
+            (self.btn_finish_track, 1, 0),
+            (self.btn_reopen, 1, 1),
+            (self.btn_redraw, 2, 0),
+            (self.btn_cancel, 2, 1),
+            (self.btn_confirm, 3, 0),
+            (self.btn_accept_next, 3, 1),
+        )
+        for button, row, column in actions:
+            apply_workbench_action_button(button, expanding=True)
             button.setAutoDefault(False)
             button.setDefault(False)
-            side.addWidget(button)
+            grid.addWidget(button, row, column)
+        grid.addWidget(self.btn_undo, 4, 0, 1, 2)
+        side_layout.addLayout(grid)
         nav = QHBoxLayout()
         self.btn_prev = QPushButton("◀")
         self.btn_next = QPushButton("▶")
         self.spin_frame = QSpinBox()
-        self.spin_frame.setRange(0, max(0, self.session.frame_count - 1))
+        self.spin_frame.setRange(1, max(1, self.session.frame_count))
+        self.spin_frame.setPrefix("Frame ")
         self.btn_prev.setAutoDefault(False)
         self.btn_next.setAutoDefault(False)
         self.btn_prev.setDefault(False)
         self.btn_next.setDefault(False)
+        apply_workbench_action_button(self.btn_prev, min_width=36)
+        apply_workbench_action_button(self.btn_next, min_width=36)
         for widget in (self.btn_prev, self.spin_frame, self.btn_next):
             nav.addWidget(widget)
-        side.addLayout(nav)
-        layout.addLayout(side)
+        side_layout.addLayout(nav)
+        layout.addWidget(side)
+        self.btn_finish_point = QPushButton("Finish", self.canvas)
+        self.btn_finish_point.setObjectName("traceFinishPoint")
+        self.btn_finish_point.setAutoDefault(False)
+        self.btn_finish_point.setDefault(False)
+        self.btn_finish_point.hide()
         self.btn_add.clicked.connect(self._add_track)
         self.btn_color.clicked.connect(self._recolor)
         self.btn_rename.clicked.connect(self._rename)
@@ -444,60 +632,129 @@ class TraceFilamentsDialog(QDialog):
         self.btn_redraw.clicked.connect(lambda: self._run(self.session.redraw))
         self.btn_cancel.clicked.connect(lambda: self._run(self.session.cancel_edit))
         self.btn_confirm.clicked.connect(lambda: self._run(self.session.confirm_edit))
+        self.btn_accept_next.clicked.connect(lambda: self._run(self.session.accept_and_next))
+        self.btn_undo.clicked.connect(lambda: self._run(self.session.undo_last))
         self.btn_prev.clicked.connect(lambda: self._step(-1))
         self.btn_next.clicked.connect(lambda: self._step(1))
+        self.btn_finish_point.clicked.connect(self._finish_from_canvas)
         self.spin_frame.valueChanged.connect(self._on_spin)
         self.canvas.point_clicked.connect(self._on_canvas_click)
         self.canvas.handle_moved.connect(self._on_handle_moved)
         self.canvas.handle_deleted.connect(self._on_handle_deleted)
         self.canvas.insert_requested.connect(self._on_insert)
         self.canvas.trace_dragged.connect(self._on_trace_dragged)
-        self.canvas.finish_requested.connect(self._finish_from_canvas)
+        self.canvas.view_changed.connect(self._place_finish_button)
 
     def _refresh(self) -> None:
+        decode_ok = True
         try:
             raw = self._reader.frame(self.session.frame_index)
         except ManualTraceDecodeError as exc:
+            decode_ok = False
+            self.canvas.clear_frame()
             QMessageBox.critical(self, "Decode Failed", str(exc))
-            return
-        oriented = apply_orientation(raw, self._orientation)
-        expected = oriented_frame_size(
-            self.session.raw_width, self.session.raw_height, self._orientation
-        )
-        if (oriented.shape[1], oriented.shape[0]) != expected:
-            QMessageBox.critical(
-                self,
-                "Orientation Failed",
-                "Oriented frame size does not match the orientation transform.",
+        else:
+            oriented = apply_orientation(raw, self._orientation)
+            expected = oriented_frame_size(
+                self.session.raw_width, self.session.raw_height, self._orientation
             )
-            return
-        self.canvas.set_frame(
-            oriented,
-            raw_width=self.session.raw_width,
-            raw_height=self.session.raw_height,
-            orientation=self._orientation,
-        )
-        self.canvas.set_overlays(self.session.overlays(), editing=self.session.editing)
+            if (oriented.shape[1], oriented.shape[0]) != expected:
+                decode_ok = False
+                self.canvas.clear_frame()
+                QMessageBox.critical(
+                    self,
+                    "Orientation Failed",
+                    "Oriented frame size does not match the orientation transform.",
+                )
+            else:
+                self.canvas.set_frame(
+                    oriented,
+                    raw_width=self.session.raw_width,
+                    raw_height=self.session.raw_height,
+                    orientation=self._orientation,
+                )
+                self.canvas.set_overlays(self.session.overlays(), editing=self.session.editing)
+        if not decode_ok:
+            self.canvas.set_overlays((), editing=False)
         self.spin_frame.blockSignals(True)
-        self.spin_frame.setValue(self.session.frame_index)
+        self.spin_frame.setValue(self.session.frame_index + 1)
         self.spin_frame.blockSignals(False)
         self._reload_track_list()
-        status = self.session.selected_status() or "no track"
+        self._update_status()
+        self._update_controls()
+        self._place_finish_button()
+
+    def _update_status(self) -> None:
+        status = _status_text(self.session.selected_status())
         guide = self.session.reference_frame()
-        extra = "" if guide is None else f" · guide from frame {guide}"
+        extra = ""
+        if guide is not None:
+            extra = f" · guide from frame {guide + 1} (source {guide})"
         unfinished = " · unfinished edit" if self.session.unfinished else ""
         self.lbl_status.setText(
-            f"Frame {self.session.frame_index}/{self.session.frame_count - 1} · {status}{extra}{unfinished}"
+            f"Frame {self.session.frame_index + 1} / {self.session.frame_count}"
+            f" · source {self.session.frame_index} · {status}{extra}{unfinished}"
         )
+
+    def _update_controls(self) -> None:
+        selected = self.session.selected_track_id is not None
+        status = self.session.selected_status()
+        editing = self.session.editing
+        unfinished = self.session.unfinished
+        finished = status == STATUS_FINISHED
+        missing = status == STATUS_MISSING
+        self.btn_add.setEnabled(not unfinished)
+        self.btn_rename.setEnabled(selected and not unfinished)
+        self.btn_color.setEnabled(selected and not unfinished)
+        self.btn_edit.setEnabled(selected and not editing and not finished and not missing)
+        self.btn_missing.setEnabled(selected and not unfinished and not finished)
+        self.btn_finish_track.setEnabled(selected and not unfinished and not finished)
+        self.btn_reopen.setEnabled(selected and not unfinished and finished)
+        self.btn_redraw.setEnabled(editing)
+        self.btn_cancel.setEnabled(editing)
+        self.btn_confirm.setEnabled(editing and len(self.session.draft_points) >= 2)
+        self.btn_accept_next.setEnabled(self.session.has_eligible_pending())
+        self.btn_undo.setEnabled((not unfinished) and bool(self.session.document.undo_stack))
+        at_start = self.session.frame_index <= 0
+        at_end = self.session.frame_index >= self.session.frame_count - 1
+        self.btn_prev.setEnabled((not unfinished) and not at_start)
+        self.btn_next.setEnabled((not unfinished) and not at_end)
+        self.spin_frame.setEnabled(not unfinished)
+        self.list_tracks.setEnabled(not unfinished)
+        color = "#4fc3f7"
+        if selected:
+            for track in self.session.document.tracks:
+                if track.track_id == self.session.selected_track_id:
+                    color = track.color
+                    break
+        self.btn_color.setStyleSheet(
+            f"background-color: {color}; border: 1px solid {COLOR_CONTROL_BORDER};"
+        )
+
+    def _place_finish_button(self) -> None:
+        show = self.session.editing and len(self.session.draft_points) >= 2
+        point = self.canvas.last_point_widget() if show else None
+        if not show or point is None:
+            self.btn_finish_point.hide()
+            return
+        self.btn_finish_point.adjustSize()
+        width = self.btn_finish_point.width()
+        height = self.btn_finish_point.height()
+        x = int(round(point[0] + FINISH_BUTTON_OFFSET[0]))
+        y = int(round(point[1] + FINISH_BUTTON_OFFSET[1]))
+        x = min(max(4, x), max(4, self.canvas.width() - width - 4))
+        y = min(max(4, y), max(4, self.canvas.height() - height - 4))
+        self.btn_finish_point.move(x, y)
+        self.btn_finish_point.show()
+        self.btn_finish_point.raise_()
 
     def _reload_track_list(self) -> None:
         self.list_tracks.blockSignals(True)
         self.list_tracks.clear()
         selected_row = 0
         for index, track in enumerate(self.session.document.tracks):
-            item = QListWidgetItem(f"{track.name}  [{track.color}]")
+            item = QListWidgetItem(_swatch_icon(track.color), track.name)
             item.setData(Qt.ItemDataRole.UserRole, track.track_id)
-            item.setForeground(QColor(track.color))
             self.list_tracks.addItem(item)
             if track.track_id == self.session.selected_track_id:
                 selected_row = index
@@ -516,9 +773,10 @@ class TraceFilamentsDialog(QDialog):
         self._run(lambda: self.session.step_frame(delta))
 
     def _on_spin(self, value: int) -> None:
-        if value == self.session.frame_index:
+        source_index = int(value) - 1
+        if source_index == self.session.frame_index:
             return
-        self._run(lambda: self.session.set_frame(int(value)))
+        self._run(lambda: self.session.set_frame(source_index))
 
     def _on_track_selected(self, current: QListWidgetItem | None, _previous) -> None:
         if current is None:
@@ -546,9 +804,6 @@ class TraceFilamentsDialog(QDialog):
         self._run(lambda: self.session.recolor_selected(color.name()))
 
     def _begin_or_confirm_guide(self) -> None:
-        if self.session.selected_status() == STATUS_PENDING and not self.session.editing:
-            self._run(self.session.begin_edit)
-            return
         self._run(self.session.begin_edit)
 
     def _on_canvas_click(self, x: float, y: float) -> None:
@@ -559,6 +814,7 @@ class TraceFilamentsDialog(QDialog):
                 self.session.begin_edit()
             except ManualTraceSessionError as exc:
                 QMessageBox.warning(self, "Trace Filaments", str(exc))
+                self._refresh()
                 return
             if self.session.draft_points:
                 self._refresh()
