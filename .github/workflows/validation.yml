@@ -5,10 +5,14 @@ on:
     branches:
       - main
       - master
+      - "cloud-baseline/**"
   pull_request:
     branches:
       - main
       - master
+
+permissions:
+  contents: read
 
 concurrency:
   group: validation-${{ github.workflow }}-${{ github.ref }}
@@ -26,6 +30,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify HEAD SHA
+        run: |
+          head_sha="$(git rev-parse HEAD)"
+          echo "HEAD SHA: ${head_sha}"
+          echo "GITHUB_SHA: ${GITHUB_SHA}"
+          echo "GITHUB_EVENT_NAME: ${GITHUB_EVENT_NAME}"
+          echo "GITHUB_REF: ${GITHUB_REF}"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${head_sha}" != "${GITHUB_SHA}" ]; then
+            echo "HEAD SHA does not match GITHUB_SHA"
+            exit 1
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -51,8 +67,44 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Print dependency versions
+        run: |
+          python --version
+          python -m pip --version
+          python - <<'PY'
+          import importlib
+
+          for name in ("cv2", "numpy", "pandas", "PyQt6.QtCore", "tifffile", "tqdm"):
+              module = importlib.import_module(name)
+              version = getattr(module, "__version__", None)
+              if version is None and name == "PyQt6.QtCore":
+                  version = getattr(module, "PYQT_VERSION_STR", "unknown")
+              print(f"{name}: {version or 'unknown'}")
+          PY
+          ffmpeg -version | head -n 1
+
       - name: Unit tests
-        run: python -m unittest discover -s tests -v
+        run: |
+          log_file="$(mktemp)"
+          set +e
+          python -m unittest discover -s tests -v >"${log_file}" 2>&1
+          status=$?
+          set -e
+          cat "${log_file}"
+          python - "${log_file}" "${status}" <<'PY'
+          import re
+          import sys
+
+          text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+          status = int(sys.argv[2])
+          match = re.search(r"^Ran (\d+) tests? in ", text, re.M)
+          count = match.group(1) if match else "unknown"
+          result = "pass" if status == 0 else "fail"
+          print(f"Python unittest count: {count}")
+          print(f"Python unittest result: {result}")
+          PY
+          rm -f "${log_file}"
+          exit "${status}"
 
       - name: Layer 1 — landmark tracking synthetic gate
         run: python scripts/validate_tracker.py
@@ -74,6 +126,11 @@ jobs:
       - name: Install R packages
         run: Rscript -e 'install.packages("jsonlite", repos = "https://cloud.r-project.org")'
 
+      - name: Print R versions
+        run: |
+          Rscript --version
+          Rscript -e 'cat("jsonlite:", as.character(packageVersion("jsonlite")), "\n")'
+
       - name: Shiny helper tests
         run: Rscript tests/test_shiny_helpers.R
 
@@ -81,7 +138,7 @@ jobs:
         run: python scripts/validate_shiny_workflow.py
 
       - name: Upload validation reports
-        if: always()
+        if: always() && !startsWith(github.ref, 'refs/heads/cloud-baseline/')
         uses: actions/upload-artifact@v4
         with:
           name: validation-reports

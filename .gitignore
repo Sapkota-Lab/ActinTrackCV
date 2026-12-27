@@ -79,7 +79,8 @@ local_context/
 /MagicMock/
 
 # Local editor and development-assistant configuration
-.cursor/
+.cursor/*
+!.cursor/environment.json
 
 # Local audit/researcher sample corpus (not unit-test fixtures)
 /testsamples/

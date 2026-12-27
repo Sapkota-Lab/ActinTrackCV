@@ -1,0 +1,4 @@
+{
+  "name": "ActinTrackCV",
+  "install": "bash scripts/cloud_bootstrap.sh"
+}
