@@ -32,6 +32,7 @@ from actintrack_app.manual_tracks import (
 )
 from actintrack_app.sample_load_reads import (
     cached_sample_load_read,
+    file_identity,
     invalidate_sample_load_read,
     store_sample_load_read,
 )
@@ -97,8 +98,14 @@ def load_manual_tracks(root: Path, sample_id: str) -> ManualTrackDocument | None
     hit, cached = cached_sample_load_read("manual_tracks", path)
     if hit:
         return cached
+    expected_identity = file_identity(path)
     if not path.is_file():
-        store_sample_load_read("manual_tracks", path, None)
+        store_sample_load_read(
+            "manual_tracks",
+            path,
+            None,
+            expected_identity=expected_identity,
+        )
         return None
     try:
         text = path.read_text(encoding="utf-8")
@@ -118,7 +125,12 @@ def load_manual_tracks(root: Path, sample_id: str) -> ManualTrackDocument | None
         raise
     except (ManualTrackError, TypeError, ValueError, KeyError) as exc:
         raise ManualTrackDraftCorruptError(str(exc)) from exc
-    store_sample_load_read("manual_tracks", path, document)
+    store_sample_load_read(
+        "manual_tracks",
+        path,
+        document,
+        expected_identity=expected_identity,
+    )
     return document
 
 

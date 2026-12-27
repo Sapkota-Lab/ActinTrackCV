@@ -35,6 +35,7 @@ from actintrack_app.preview_workflow import (
 )
 from actintrack_app.sample_load_reads import (
     cached_sample_load_read,
+    file_identity,
     invalidate_sample_load_read,
     store_sample_load_read,
 )
@@ -260,8 +261,14 @@ def load_video_structural_orientation_snapshot(
     hit, cached = cached_sample_load_read("video_structural_snapshot", path)
     if hit:
         return cached
+    expected_identity = file_identity(path)
     if not path.is_file():
-        store_sample_load_read("video_structural_snapshot", path, None)
+        store_sample_load_read(
+            "video_structural_snapshot",
+            path,
+            None,
+            expected_identity=expected_identity,
+        )
         return None
     try:
         text = path.read_text(encoding="utf-8")
@@ -282,7 +289,12 @@ def load_video_structural_orientation_snapshot(
         raise
     except (TypeError, ValueError, KeyError, ScientificAnnotationError) as exc:
         raise VideoStructuralOrientationDraftCorruptError(str(exc)) from exc
-    store_sample_load_read("video_structural_snapshot", path, snapshot)
+    store_sample_load_read(
+        "video_structural_snapshot",
+        path,
+        snapshot,
+        expected_identity=expected_identity,
+    )
     return snapshot
 
 

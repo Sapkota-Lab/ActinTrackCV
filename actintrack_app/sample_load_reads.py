@@ -21,6 +21,9 @@ class _FileIdentity:
     path: str
     mtime_ns: int | None
     size: int | None
+    ctime_ns: int | None
+    dev: int | None
+    ino: int | None
 
 
 @dataclass
@@ -40,8 +43,16 @@ def file_identity(path: Path) -> _FileIdentity:
     try:
         stat = Path(path).stat()
     except OSError:
-        return _FileIdentity(resolved, None, None)
-    return _FileIdentity(resolved, int(stat.st_mtime_ns), int(stat.st_size))
+        return _FileIdentity(resolved, None, None, None, None, None)
+    ctime_ns = getattr(stat, "st_ctime_ns", None)
+    return _FileIdentity(
+        resolved,
+        int(stat.st_mtime_ns),
+        int(stat.st_size),
+        None if ctime_ns is None else int(ctime_ns),
+        int(stat.st_dev),
+        int(stat.st_ino),
+    )
 
 
 class _SampleLoadReadScope:
@@ -79,9 +90,17 @@ def cached_sample_load_read(kind: str, path: Path) -> tuple[bool, Any]:
     return scope.get(kind, path)
 
 
-def store_sample_load_read(kind: str, path: Path, value: Any) -> None:
+def store_sample_load_read(
+    kind: str,
+    path: Path,
+    value: Any,
+    *,
+    expected_identity: _FileIdentity | None = None,
+) -> None:
     scope = current_sample_load_read_scope()
     if scope is None:
+        return
+    if expected_identity is not None and file_identity(path) != expected_identity:
         return
     scope.put(kind, path, value)
 

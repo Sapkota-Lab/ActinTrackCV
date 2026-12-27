@@ -39,7 +39,10 @@ from actintrack_app.sample_load_reads import (
     sample_load_read_scope,
 )
 from actintrack_app.sample_service import create_sample_from_data
-from actintrack_app.schema_compat import draft_video_structural_orientation_path
+from actintrack_app.schema_compat import (
+    draft_video_structural_orientation_path,
+    manual_tracks_path,
+)
 from actintrack_app.scientific_annotations import CellRegion, CutoffBoundary, NucleusReference
 from actintrack_app.utils import CROP_METADATA_JSON, METADATA_DIR
 from actintrack_app.video_structural_orientation_persistence import (
@@ -310,6 +313,64 @@ class SampleLoadReadTests(unittest.TestCase):
         self.assertIsNotNone(loaded)
         assert loaded is not None
         self.assertEqual([track.track_id for track in loaded.tracks], ["trk_z"])
+
+    def _atomic_replace_preserving_size_mtime(self, path: Path, new_bytes: bytes) -> None:
+        before = path.stat()
+        self.assertEqual(len(new_bytes), before.st_size)
+        tmp = path.with_name(f".{path.name}.replace")
+        tmp.write_bytes(new_bytes)
+        os.utime(tmp, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(tmp, path)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = path.stat()
+        self.assertEqual(after.st_size, before.st_size)
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+
+    def test_same_size_mtime_atomic_replacement_misses_cache(self) -> None:
+        root, sample_id, _stored = self._workspace()
+        track_path = manual_tracks_path(root, sample_id)
+        original = track_path.read_bytes()
+        self.assertIn(b"Cable 0", original)
+        replacement = original.replace(b"Cable 0", b"Cable X", 1)
+        with sample_load_read_scope():
+            first = load_manual_tracks(root, sample_id)
+            self.assertIsNotNone(first)
+            assert first is not None
+            self.assertEqual(first.tracks[0].name, "Cable 0")
+            cached = load_manual_tracks(root, sample_id)
+            self.assertIsNotNone(cached)
+            assert cached is not None
+            self.assertEqual(cached.tracks[0].name, "Cable 0")
+            self._atomic_replace_preserving_size_mtime(track_path, replacement)
+            reloaded = load_manual_tracks(root, sample_id)
+            self.assertIsNotNone(reloaded)
+            assert reloaded is not None
+            self.assertEqual(reloaded.tracks[0].name, "Cable X")
+
+    def test_change_during_read_does_not_cache_old_content(self) -> None:
+        root, sample_id, _stored = self._workspace()
+        track_path = manual_tracks_path(root, sample_id)
+        original = track_path.read_bytes()
+        replacement = original.replace(b"Cable 0", b"Cable X", 1)
+        real_read = Path.read_text
+        replaced = {"done": False}
+
+        def racing_read(path_obj: Path, *args, **kwargs):
+            text = real_read(path_obj, *args, **kwargs)
+            if Path(path_obj).resolve() == track_path.resolve() and not replaced["done"]:
+                replaced["done"] = True
+                self._atomic_replace_preserving_size_mtime(track_path, replacement)
+            return text
+
+        with sample_load_read_scope(), patch.object(Path, "read_text", racing_read):
+            first = load_manual_tracks(root, sample_id)
+            self.assertIsNotNone(first)
+            assert first is not None
+            self.assertEqual(first.tracks[0].name, "Cable 0")
+            second = load_manual_tracks(root, sample_id)
+            self.assertIsNotNone(second)
+            assert second is not None
+            self.assertEqual(second.tracks[0].name, "Cable X")
 
 
 if __name__ == "__main__":
