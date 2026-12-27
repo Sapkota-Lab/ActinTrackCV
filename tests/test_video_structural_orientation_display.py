@@ -299,12 +299,12 @@ class VideoStructuralDisplayHelperTests(unittest.TestCase):
             show_video_orientation=True,
             video_orientation_equal_frame_text="—",
             video_orientation_pooled_text="—",
-            video_orientation_coverage_text="—",
         )
         labels = [row.label for row in rows]
         values = {row.label: row.primary for row in rows}
         self.assertIn("General Movement", labels)
         self.assertEqual(values["General Movement"], "1.250 px/frame")
+        self.assertNotIn("Orientation coverage", labels)
         self.assertEqual(
             values["Video F-actin Orientation (equal-frame median)"], "—"
         )
@@ -396,8 +396,37 @@ class VideoStructuralDisplayGuiTests(unittest.TestCase):
             ]
             joined = "\n".join(labels)
             self.assertIn("Video F-actin Orientation (equal-frame median)", joined)
-            self.assertIn("Orientation coverage", joined)
+            self.assertIn("Video F-actin Orientation (pooled median)", joined)
+            self.assertNotIn("Orientation coverage", joined)
             self.assertNotIn("0.000°", joined)
+            from actintrack_app.measurement_series import load_video_orientation_series
+
+            series = load_video_orientation_series(
+                root, sample_id, sample_label="clip"
+            )
+            coverage_notes = " ".join(series.notes)
+            self.assertRegex(
+                coverage_notes,
+                r"Coverage: \d+ valid / \d+ decoded / (?:\d+|unknown) reported",
+            )
+            from actintrack_app.analysis_service import build_analysis_report
+            from actintrack_app.analysis_view import AnalysisViewWidget
+
+            report = build_analysis_report(root)
+            analysis_view = AnalysisViewWidget()
+            self.addCleanup(analysis_view.close)
+            analysis_view.refresh(report)
+            details = analysis_view.tbl_sample_details
+            pooled_tip = details.item(0, 10).toolTip()
+            equal_tip = details.item(0, 11).toolTip()
+            self.assertRegex(
+                pooled_tip,
+                r"Coverage: \d+ valid / \d+ decoded / (?:\d+|unknown) reported",
+            )
+            self.assertRegex(
+                equal_tip,
+                r"Coverage: \d+ valid / \d+ decoded / (?:\d+|unknown) reported",
+            )
             window._cropped_metric_mode = "orientation"
             analysis = window._resolve_metric_preview_analysis_for_sample(sample_id)
             self.assertIsNotNone(analysis)

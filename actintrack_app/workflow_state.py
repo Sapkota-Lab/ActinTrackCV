@@ -342,7 +342,6 @@ def build_sample_result_rows(
     toward_nucleus_px: Optional[float] = None,
     video_orientation_equal_frame_text: Optional[str] = None,
     video_orientation_pooled_text: Optional[str] = None,
-    video_orientation_coverage_text: Optional[str] = None,
     video_orientation_note: str = "",
     show_video_orientation: bool = False,
     orientation_note: str = "",
@@ -421,12 +420,6 @@ def build_sample_result_rows(
                 video_orientation_pooled_text or SAMPLE_RESULT_MISSING,
             )
         )
-        rows.append(
-            SampleResultDisplayRow(
-                "Orientation coverage",
-                video_orientation_coverage_text or SAMPLE_RESULT_MISSING,
-            )
-        )
     rows.extend(manual_rows)
     if caps.supports_general_movement:
         if tracks_used is None:
@@ -453,7 +446,6 @@ def build_manual_sample_result_rows(
     pending_reason: str = "",
     pooled_median_deg: float | None = None,
     equal_filaments_median_deg: float | None = None,
-    filaments: tuple[tuple[str, float | None, int], ...] = (),
 ) -> tuple[SampleResultDisplayRow, ...]:
     """Manual Sample Results rows that never mix stale or failed numbers."""
     if failed_reason:
@@ -508,15 +500,6 @@ def build_manual_sample_result_rows(
             format_sample_result_degrees(equal_filaments_median_deg),
         ),
     ]
-    for name, median, count in filaments:
-        label = str(name or "Filament")
-        rows.append(
-            SampleResultDisplayRow(
-                label,
-                format_sample_result_degrees(median),
-                f"{int(count)} samples",
-            )
-        )
     return tuple(rows)
 
 
@@ -538,7 +521,6 @@ def format_sample_results_summary(
     toward_nucleus_px: Optional[float] = None,
     video_orientation_equal_frame_text: Optional[str] = None,
     video_orientation_pooled_text: Optional[str] = None,
-    video_orientation_coverage_text: Optional[str] = None,
     video_orientation_note: str = "",
     show_video_orientation: bool = False,
 ) -> str:
@@ -562,7 +544,6 @@ def format_sample_results_summary(
         toward_nucleus_px=toward_nucleus_px,
         video_orientation_equal_frame_text=video_orientation_equal_frame_text,
         video_orientation_pooled_text=video_orientation_pooled_text,
-        video_orientation_coverage_text=video_orientation_coverage_text,
         video_orientation_note=video_orientation_note,
         show_video_orientation=show_video_orientation,
     ):

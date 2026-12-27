@@ -641,11 +641,27 @@ class AnalysisViewWidget(QWidget):
             ori_missing = m.orientation_median_deg is None
             video_pooled_missing = m.video_orientation_pooled_median_deg is None
             video_equal_missing = m.video_orientation_equal_frame_median_deg is None
+            coverage_text = str(m.video_orientation_coverage_text or "").strip()
             video_tip = (
                 m.video_orientation_failure_reason
-                or m.video_orientation_coverage_text
+                or coverage_text
                 or VIDEO_ORIENTATION_POOLED_TOOLTIP
             )
+            video_pooled_tip = (
+                video_tip
+                if video_pooled_missing
+                else VIDEO_ORIENTATION_POOLED_TOOLTIP
+            )
+            video_equal_tip = (
+                video_tip
+                if video_equal_missing
+                else VIDEO_ORIENTATION_EQUAL_FRAME_TOOLTIP
+            )
+            if coverage_text:
+                if not video_pooled_missing:
+                    video_pooled_tip = f"{video_pooled_tip}\nCoverage: {coverage_text}"
+                if not video_equal_missing:
+                    video_equal_tip = f"{video_equal_tip}\nCoverage: {coverage_text}"
             sample_tip = row.sample_label
             sample_id = str((row.sample_ids or ("",))[0]).strip()
             if sample_id:
@@ -700,17 +716,13 @@ class AnalysisViewWidget(QWidget):
                     _fmt_float(m.video_orientation_pooled_median_deg, places=2),
                     m.video_orientation_pooled_median_deg,
                     True,
-                    video_tip if video_pooled_missing else VIDEO_ORIENTATION_POOLED_TOOLTIP,
+                    video_pooled_tip,
                 ),
                 (
                     _fmt_float(m.video_orientation_equal_frame_median_deg, places=2),
                     m.video_orientation_equal_frame_median_deg,
                     True,
-                    (
-                        video_tip
-                        if video_equal_missing
-                        else VIDEO_ORIENTATION_EQUAL_FRAME_TOOLTIP
-                    ),
+                    video_equal_tip,
                 ),
             ]
             for c, (text, sort_value, numeric, tooltip) in enumerate(values):

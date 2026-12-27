@@ -24,6 +24,9 @@ from actintrack_app.manual_measurement_settings import (
 )
 from actintrack_app.manual_track_persistence import save_manual_tracks
 from actintrack_app.manual_tracks import add_track, confirm_frame, new_manual_track_document
+from actintrack_app.manual_filament_orientation_window import (
+    ManualFilamentOrientationWindow,
+)
 from actintrack_app.manual_trace_dialog import TraceFilamentsDialog, open_trace_filaments_dialog
 from actintrack_app.metadata import save_sample_crop_annotation
 from actintrack_app.orientation import OrientationState, RectROI
@@ -103,12 +106,17 @@ class ManualSampleResultRowTests(unittest.TestCase):
             is_current=True,
             pooled_median_deg=69.5577,
             equal_filaments_median_deg=69.5577,
-            filaments=((LONG_NAME, 69.5577, 4),),
         )
+        self.assertEqual(len(valid), 2)
         self.assertEqual(valid[0].primary, "69.558°")
         self.assertEqual(valid[1].primary, "69.558°")
-        self.assertEqual(valid[2].label, LONG_NAME)
-        self.assertEqual(valid[2].secondary, "4 samples")
+        self.assertEqual(
+            [row.label for row in valid],
+            [
+                "Manual Filament Orientation (pooled median)",
+                "Manual Filament Orientation (equal filaments)",
+            ],
+        )
 
 
 class ActiveSampleResultsManualTests(unittest.TestCase):
@@ -198,6 +206,33 @@ class ActiveSampleResultsManualTests(unittest.TestCase):
             if label.text()
         ]
 
+    def _assert_analysis_menu_manual_details(
+        self, window: MainWindow, sample_id: str, *, image: bool
+    ) -> None:
+        window._current_sample_id = sample_id
+        window._on_manual_filament_orientation()
+        QApplication.processEvents()
+        inspectors = [
+            item
+            for item in window._measurement_inspectors
+            if isinstance(item, ManualFilamentOrientationWindow)
+        ]
+        self.assertEqual(len(inspectors), 1)
+        view = inspectors[0]
+        self.addCleanup(view.close)
+        self.assertTrue(view._display is not None and view._display.is_current)
+        self.assertRegex(view.lbl_all_locations.text(), r"All locations: -?\d+\.\d{3}°$")
+        self.assertRegex(
+            view.lbl_equal_filaments.text(), r"Equal filaments: -?\d+\.\d{3}°$"
+        )
+        self.assertGreater(view.tbl_tracks.rowCount(), 0)
+        self.assertEqual(view.tbl_tracks.item(0, 0).text(), LONG_NAME)
+        median_col = 1
+        count_col = 2 if image else 3
+        self.assertRegex(view.tbl_tracks.item(0, median_col).text(), r"^-?\d+\.\d{3}°$")
+        self.assertRegex(view.tbl_tracks.item(0, count_col).text(), r"^\d+$")
+        self.assertGreater(int(view.tbl_tracks.item(0, count_col).text()), 0)
+
     def test_image_sample_results_show_manual_below_orientation(self) -> None:
         root, sample_id, _stored = self._workspace("image")
         window = self._open_active(root, sample_id)
@@ -207,20 +242,15 @@ class ActiveSampleResultsManualTests(unittest.TestCase):
         self.assertIn("F-actin Orientation (median)", texts)
         self.assertIn("Manual Filament Orientation (pooled median)", texts)
         self.assertIn("Manual Filament Orientation (equal filaments)", texts)
-        self.assertIn(LONG_NAME, texts)
+        self.assertNotIn(LONG_NAME, texts)
+        self.assertFalse(any(text.endswith(" samples") for text in texts))
         self.assertLess(
             texts.index("F-actin Orientation (median)"),
             texts.index("Manual Filament Orientation (pooled median)"),
         )
         pooled = texts[texts.index("Manual Filament Orientation (pooled median)") + 1]
         self.assertRegex(pooled, r"^\d+\.\d{3}°$")
-        name_label = next(
-            label
-            for label in window._sample_results_rows_host.findChildren(QLabel)
-            if label.text() == LONG_NAME
-        )
-        self.assertTrue(name_label.wordWrap())
-        self.assertGreaterEqual(name_label.height(), name_label.sizeHint().height() - 1)
+        self._assert_analysis_menu_manual_details(window, sample_id, image=True)
 
     def test_video_sample_results_show_manual_and_save_structural(self) -> None:
         root, sample_id, stored = self._workspace("video")
@@ -242,7 +272,10 @@ class ActiveSampleResultsManualTests(unittest.TestCase):
         self.assertIn("Video F-actin Orientation (pooled median)", texts)
         self.assertIn("Manual Filament Orientation (pooled median)", texts)
         self.assertNotIn("No saved video structural orientation result.", " ".join(texts))
-        self.assertIn(LONG_NAME, texts)
+        self.assertNotIn(LONG_NAME, texts)
+        self.assertNotIn("Orientation coverage", texts)
+        self.assertFalse(any(text.endswith(" samples") for text in texts))
+        self._assert_analysis_menu_manual_details(window, sample_id, image=False)
 
     def test_missing_video_structural_after_manual_run_shows_actionable_reason(self) -> None:
         root, sample_id, _stored = self._workspace("video")

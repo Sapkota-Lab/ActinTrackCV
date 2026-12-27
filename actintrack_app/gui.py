@@ -3855,7 +3855,6 @@ class MainWindow(QMainWindow):
         )
         video_equal = None
         video_pooled = None
-        video_coverage = None
         video_note = ""
         show_video_orientation = False
         method_errors = (
@@ -3883,7 +3882,7 @@ class MainWindow(QMainWindow):
             summary = summarize_video_structural_freshness(
                 freshness, sample_id=sid, require_current=True
             )
-            video_equal, video_pooled, video_coverage, video_note = (
+            video_equal, video_pooled, _video_coverage, video_note = (
                 compact_sample_result_values(
                     summary,
                     failed_rerun_reason=str(method_errors.get("structural") or ""),
@@ -3930,7 +3929,6 @@ class MainWindow(QMainWindow):
             media_type=snap.media_type,
             video_orientation_equal_frame_text=video_equal,
             video_orientation_pooled_text=video_pooled,
-            video_orientation_coverage_text=video_coverage,
             video_orientation_note=video_note,
             show_video_orientation=show_video_orientation,
             orientation_note=orientation_note,
@@ -3979,16 +3977,6 @@ class MainWindow(QMainWindow):
                 failed_reason=failed,
                 pending_reason=pending,
             )
-        filaments = ()
-        if display.is_current and not failed:
-            filaments = tuple(
-                (
-                    item.track_name or item.track_id,
-                    item.pooled_median_deg,
-                    item.accepted_local_count,
-                )
-                for item in display.tracks
-            )
         return build_manual_sample_result_rows(
             presence=display.presence,
             freshness=display.freshness,
@@ -4000,7 +3988,6 @@ class MainWindow(QMainWindow):
             equal_filaments_median_deg=(
                 display.equal_filaments_median_deg if display.is_current else None
             ),
-            filaments=filaments,
         )
 
     def _update_metric_freshness_label(self) -> None:
