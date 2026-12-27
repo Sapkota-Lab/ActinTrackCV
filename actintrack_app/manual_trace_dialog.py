@@ -42,7 +42,7 @@ from actintrack_app.manual_trace_view import (
     oriented_to_raw_point,
     raw_to_oriented_points,
 )
-from actintrack_app.manual_tracks import STATUS_PENDING
+from actintrack_app.manual_tracks import STATUS_PENDING, ManualTrackError
 from actintrack_app.orientation import OrientationState, apply_orientation, oriented_frame_size
 
 if TYPE_CHECKING:
@@ -508,7 +508,7 @@ class TraceFilamentsDialog(QDialog):
     def _run(self, action) -> None:
         try:
             action()
-        except (ManualTraceSessionError, ManualTraceDecodeError) as exc:
+        except (ManualTraceSessionError, ManualTraceDecodeError, ManualTrackError) as exc:
             QMessageBox.warning(self, "Trace Filaments", str(exc))
         self._refresh()
 
@@ -601,9 +601,9 @@ class TraceFilamentsDialog(QDialog):
         if self.session.editing:
             self._run(self.session.confirm_edit)
             return
-        if self.session.selected_status() == STATUS_PENDING:
+        if self.session.has_eligible_pending():
             self._run(self.session.accept_and_next)
-            return
+        return
 
     def _text_edit_has_focus(self) -> bool:
         widget = self.focusWidget()

@@ -12,6 +12,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from actintrack_app.manual_filament_geometry import (
+    InvalidFilamentGeometryError,
+    build_manual_filament_curve,
+)
+
 STATUS_NOT_STARTED = "not_started"
 STATUS_PENDING = "pending"
 STATUS_CONFIRMED = "confirmed"
@@ -208,7 +213,11 @@ def set_draft(
     draft = ManualTrackDraft(
         track_id=track.track_id,
         frame_index=frame,
-        points=_validated_points(points),
+        points=_validated_filament_points(
+            points,
+            raw_width=document.raw_width,
+            raw_height=document.raw_height,
+        ),
     )
     _push_undo(document)
     document.drafts[track.track_id] = draft
@@ -235,9 +244,17 @@ def confirm_frame(
         draft = document.drafts.get(track.track_id)
         if draft is None or draft.frame_index != frame:
             raise ManualTrackError("Manual confirmation requires points or a matching draft.")
-        confirmed_points = _copy_points(draft.points)
+        confirmed_points = _validated_filament_points(
+            draft.points,
+            raw_width=document.raw_width,
+            raw_height=document.raw_height,
+        )
     else:
-        confirmed_points = _validated_points(points)
+        confirmed_points = _validated_filament_points(
+            points,
+            raw_width=document.raw_width,
+            raw_height=document.raw_height,
+        )
     decision = ManualTrackFrameDecision(
         frame_index=frame,
         status=STATUS_CONFIRMED,
@@ -277,11 +294,22 @@ def finish_track(
     finish = _require_frame_index(finish_frame, label="finish_frame")
     if finish <= track.start_frame:
         raise ManualTrackError("Exclusive finish must be after the inclusive start frame.")
-    _push_undo(document)
-    track.finish_frame = finish
+    later = sorted(
+        frame for frame in track.decisions if frame >= finish
+    )
+    if later:
+        raise ManualTrackError(
+            "Finish would hide existing later decisions on frames "
+            + ", ".join(str(frame) for frame in later)
+            + ". Reopen or edit those frames first."
+        )
     draft = document.drafts.get(track.track_id)
     if draft is not None and draft.frame_index >= finish:
-        document.drafts.pop(track.track_id, None)
+        raise ManualTrackError(
+            f"Finish would discard an unfinished draft on frame {draft.frame_index}."
+        )
+    _push_undo(document)
+    track.finish_frame = finish
     return track
 
 
@@ -303,23 +331,31 @@ def accept_unchanged(
     _require_no_unfinished_edits(document, track.track_id)
     frame = _require_eligible_pending_guide(track, frame_index)
     _push_undo(document)
-    return _accept_unchanged(track, frame)
+    return _accept_unchanged(document, track, frame)
 
 
 def accept_and_next(
     document: ManualTrackDocument,
-    track_id: str,
     frame_index: int,
 ) -> int | None:
-    track = get_track(document, track_id)
-    _require_no_unfinished_edits(document, track.track_id)
-    frame = _require_eligible_pending_guide(track, frame_index)
+    """Accept every eligible pending guide on ``frame_index`` as one undo unit."""
+    if document.drafts:
+        raise ManualTrackError("Unfinished edits must be confirmed or cleared first.")
+    frame = _require_frame_index(frame_index, label="frame_index")
+    eligible = [
+        track
+        for track in document.tracks
+        if _is_eligible_pending_guide(track, frame)
+    ]
+    if not eligible:
+        raise ManualTrackError(
+            "Accept & Next requires at least one eligible pending guide "
+            "and preserves missing, finished, confirmed, and no-guide tracks."
+        )
     _push_undo(document)
-    _accept_unchanged(track, frame)
-    nxt = frame + 1
-    if track.finish_frame is not None and nxt >= track.finish_frame:
-        return None
-    return nxt
+    for track in eligible:
+        _accept_unchanged(document, track, frame)
+    return frame + 1
 
 
 def undo(document: ManualTrackDocument) -> None:
@@ -330,14 +366,23 @@ def undo(document: ManualTrackDocument) -> None:
     document.drafts = drafts
 
 
-def _accept_unchanged(track: ManualTrack, frame_index: int) -> ManualTrackFrameDecision:
+def _accept_unchanged(
+    document: ManualTrackDocument,
+    track: ManualTrack,
+    frame_index: int,
+) -> ManualTrackFrameDecision:
     reference = reference_decision(track, frame_index)
     if reference is None:
         raise ManualTrackError("No confirmed preceding guide is available.")
+    points = _validated_filament_points(
+        reference.points,
+        raw_width=document.raw_width,
+        raw_height=document.raw_height,
+    )
     decision = ManualTrackFrameDecision(
         frame_index=frame_index,
         status=STATUS_CONFIRMED,
-        points=_copy_points(reference.points),
+        points=points,
         source_frame=reference.frame_index,
         confirmation_method=CONFIRM_ACCEPT_UNCHANGED,
     )
@@ -347,17 +392,24 @@ def _accept_unchanged(track: ManualTrack, frame_index: int) -> ManualTrackFrameD
 
 def _require_eligible_pending_guide(track: ManualTrack, frame_index: int) -> int:
     frame = _require_editable_frame(track, frame_index)
-    status = frame_status(track, frame)
-    if status != STATUS_PENDING or reference_decision(track, frame) is None:
-        raise ManualTrackError(
-            "Accept requires an eligible pending guide with no unfinished edits."
-        )
-    stored = track.decisions.get(frame)
-    if stored is not None and stored.status != STATUS_PENDING:
+    if not _is_eligible_pending_guide(track, frame):
         raise ManualTrackError(
             "Accept requires an eligible pending guide with no unfinished edits."
         )
     return frame
+
+
+def _is_eligible_pending_guide(track: ManualTrack, frame_index: int) -> bool:
+    if frame_index < track.start_frame:
+        return False
+    if track.finish_frame is not None and frame_index >= track.finish_frame:
+        return False
+    if frame_status(track, frame_index) != STATUS_PENDING:
+        return False
+    if reference_decision(track, frame_index) is None:
+        return False
+    stored = track.decisions.get(frame_index)
+    return stored is None or stored.status == STATUS_PENDING
 
 
 def _require_no_unfinished_edits(document: ManualTrackDocument, track_id: str) -> None:
@@ -400,6 +452,23 @@ def _find_track(document: ManualTrackDocument, track_id: str) -> ManualTrack | N
 
 def _copy_points(points: Iterable[Sequence[float]]) -> Points:
     return tuple((float(point[0]), float(point[1])) for point in points)
+
+
+def _validated_filament_points(
+    points: Sequence[Sequence[float]],
+    *,
+    raw_width: int,
+    raw_height: int,
+) -> Points:
+    cleaned = _validated_points(points)
+    try:
+        build_manual_filament_curve(
+            cleaned,
+            image_shape=(int(raw_height), int(raw_width)),
+        )
+    except InvalidFilamentGeometryError as exc:
+        raise ManualTrackError(str(exc)) from exc
+    return cleaned
 
 
 def _validated_points(points: Sequence[Sequence[float]]) -> Points:

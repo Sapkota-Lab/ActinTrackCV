@@ -47,7 +47,6 @@ from actintrack_app.project_manager import create_project_structure
 from actintrack_app.sample_service import (
     clear_sample_derived_state,
     create_sample_from_data,
-    sample_has_derived_state,
 )
 from actintrack_app.sample_transfer import move_sample_to_condition_group
 from actintrack_app.schema_compat import (
@@ -137,23 +136,25 @@ class ManualTrackModelTests(unittest.TestCase):
         self.assertEqual(frame_status(track, 3), STATUS_NOT_STARTED)
         confirm_frame(document, "trk_a", 3, POINTS_A)
         confirm_frame(document, "trk_a", 5, POINTS_B)
-        finish_track(document, "trk_a", 5)
+        with self.assertRaises(ManualTrackError) as raised:
+            finish_track(document, "trk_a", 5)
+        self.assertIn("later decisions", str(raised.exception))
         track = get_track(document, "trk_a")
-        self.assertEqual(frame_status(track, 3), STATUS_CONFIRMED)
-        self.assertEqual(frame_status(track, 4), STATUS_PENDING)
-        self.assertEqual(frame_status(track, 5), STATUS_FINISHED)
+        self.assertIsNone(track.finish_frame)
         later = stored_decision(track, 5)
         self.assertIsNotNone(later)
         assert later is not None
         self.assertEqual(later.points, POINTS_B)
+        finish_track(document, "trk_a", 6)
+        track = get_track(document, "trk_a")
+        self.assertEqual(frame_status(track, 3), STATUS_CONFIRMED)
+        self.assertEqual(frame_status(track, 4), STATUS_PENDING)
+        self.assertEqual(frame_status(track, 5), STATUS_CONFIRMED)
+        self.assertEqual(frame_status(track, 6), STATUS_FINISHED)
         reopen_track(document, "trk_a")
         track = get_track(document, "trk_a")
         self.assertIsNone(track.finish_frame)
         self.assertEqual(frame_status(track, 5), STATUS_CONFIRMED)
-        restored = stored_decision(track, 5)
-        self.assertIsNotNone(restored)
-        assert restored is not None
-        self.assertEqual(restored.points, POINTS_B)
 
     def test_statuses_and_reference_skip_gaps(self) -> None:
         document = _document()
@@ -221,7 +222,7 @@ class ManualTrackModelTests(unittest.TestCase):
         confirm_frame(document, "trk_a", 0, POINTS_A)
         confirm_frame(document, "trk_a", 2, POINTS_B)
         mark_missing(document, "trk_a", 3)
-        nxt = accept_and_next(document, "trk_a", 1)
+        nxt = accept_and_next(document, 1)
         self.assertEqual(nxt, 2)
         track = get_track(document, "trk_a")
         accepted = stored_decision(track, 1)
@@ -234,13 +235,13 @@ class ManualTrackModelTests(unittest.TestCase):
         self.assertEqual(preserved.points, POINTS_B)
         self.assertEqual(missing.status, STATUS_MISSING)
         with self.assertRaises(ManualTrackError):
-            accept_and_next(document, "trk_a", 2)
+            accept_and_next(document, 2)
         with self.assertRaises(ManualTrackError):
-            accept_and_next(document, "trk_a", 3)
+            accept_and_next(document, 3)
         self.assertEqual(frame_status(track, 4), STATUS_PENDING)
         finish_track(document, "trk_a", 5)
         with self.assertRaises(ManualTrackError):
-            accept_and_next(document, "trk_a", 5)
+            accept_and_next(document, 5)
         undo(document)  # finish
         undo(document)  # accept_and_next
         track = get_track(document, "trk_a")
@@ -252,11 +253,11 @@ class ManualTrackModelTests(unittest.TestCase):
         document = _document()
         _started_track(document, start_frame=0)
         with self.assertRaises(ManualTrackError):
-            accept_and_next(document, "trk_a", 0)
+            accept_and_next(document, 0)
         confirm_frame(document, "trk_a", 0, POINTS_A)
         set_draft(document, "trk_a", 1, POINTS_B)
         with self.assertRaises(ManualTrackError):
-            accept_and_next(document, "trk_a", 1)
+            accept_and_next(document, 1)
         track = get_track(document, "trk_a")
         self.assertIsNone(stored_decision(track, 1))
         self.assertEqual(document.drafts["trk_a"].points, POINTS_B)
@@ -308,7 +309,7 @@ class ManualTrackPersistenceTests(unittest.TestCase):
         _started_track(document, start_frame=2)
         confirm_frame(document, "trk_a", 2, POINTS_A)
         confirm_frame(document, "trk_a", 4, POINTS_B)
-        finish_track(document, "trk_a", 4)
+        finish_track(document, "trk_a", 5)
         set_draft(document, "trk_a", 3, POINTS_C)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -328,13 +329,14 @@ class ManualTrackPersistenceTests(unittest.TestCase):
         self.assertEqual(loaded.raw_height, 256)
         track = get_track(loaded, "trk_a")
         self.assertEqual(track.start_frame, 2)
-        self.assertEqual(track.finish_frame, 4)
+        self.assertEqual(track.finish_frame, 5)
         later = stored_decision(track, 4)
         assert later is not None
         self.assertEqual(later.points, POINTS_B)
         self.assertEqual(later.points[0][0], 11.0)
         self.assertEqual(loaded.drafts["trk_a"].points, POINTS_C)
-        self.assertEqual(frame_status(track, 4), STATUS_FINISHED)
+        self.assertEqual(frame_status(track, 4), STATUS_CONFIRMED)
+        self.assertEqual(frame_status(track, 5), STATUS_FINISHED)
 
     def test_missing_file_is_distinct_from_corrupt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -408,8 +410,9 @@ class ManualTrackPersistenceTests(unittest.TestCase):
                 raw_width=32,
                 raw_height=32,
             )
+            move_points = ((4.0, 5.0), (12.0, 10.0), (20.0, 18.0))
             _started_track(document, start_frame=0)
-            confirm_frame(document, "trk_a", 0, POINTS_A)
+            confirm_frame(document, "trk_a", 0, move_points)
             save_manual_tracks(root, document)
             result = move_sample_to_condition_group(root, sample_id, group_b.id)
             self.assertTrue(result.moved)
@@ -419,8 +422,75 @@ class ManualTrackPersistenceTests(unittest.TestCase):
             assert loaded is not None
             decision = stored_decision(get_track(loaded, "trk_a"), 0)
             assert decision is not None
-            self.assertEqual(decision.points, POINTS_A)
-            self.assertTrue(sample_has_derived_state(root, sample_id))
+            self.assertEqual(decision.points, move_points)
             clear_sample_derived_state(root, sample_id)
-            self.assertIsNone(load_manual_tracks(root, sample_id))
-            self.assertFalse(manual_tracks_path(root, sample_id).is_file())
+            kept = load_manual_tracks(root, sample_id)
+            self.assertIsNotNone(kept)
+            assert kept is not None
+            kept_decision = stored_decision(get_track(kept, "trk_a"), 0)
+            assert kept_decision is not None
+            self.assertEqual(kept_decision.points, move_points)
+            self.assertTrue(manual_tracks_path(root, sample_id).is_file())
+
+    def test_finish_rejects_later_draft_without_discarding_it(self) -> None:
+        document = _document()
+        _started_track(document, start_frame=0)
+        confirm_frame(document, "trk_a", 0, POINTS_A)
+        set_draft(document, "trk_a", 2, POINTS_C)
+        with self.assertRaises(ManualTrackError) as raised:
+            finish_track(document, "trk_a", 2)
+        self.assertIn("unfinished draft", str(raised.exception))
+        self.assertEqual(document.drafts["trk_a"].points, POINTS_C)
+        self.assertIsNone(get_track(document, "trk_a").finish_frame)
+
+    def test_accept_and_next_accepts_all_eligible_tracks_as_one_undo(self) -> None:
+        document = _document()
+        _started_track(document, start_frame=0, track_id="trk_a")
+        add_track(
+            document,
+            track_id="trk_b",
+            name="Filament B",
+            color="#112233",
+            start_frame=0,
+        )
+        add_track(
+            document,
+            track_id="trk_c",
+            name="Filament C",
+            color="#445566",
+            start_frame=0,
+        )
+        confirm_frame(document, "trk_a", 0, POINTS_A)
+        confirm_frame(document, "trk_b", 0, POINTS_B)
+        confirm_frame(document, "trk_c", 0, POINTS_C)
+        mark_missing(document, "trk_c", 1)
+        nxt = accept_and_next(document, 1)
+        self.assertEqual(nxt, 2)
+        self.assertEqual(stored_decision(get_track(document, "trk_a"), 1).points, POINTS_A)
+        self.assertEqual(stored_decision(get_track(document, "trk_b"), 1).points, POINTS_B)
+        self.assertEqual(stored_decision(get_track(document, "trk_c"), 1).status, STATUS_MISSING)
+        undo(document)
+        self.assertIsNone(stored_decision(get_track(document, "trk_a"), 1))
+        self.assertIsNone(stored_decision(get_track(document, "trk_b"), 1))
+        self.assertEqual(stored_decision(get_track(document, "trk_c"), 1).status, STATUS_MISSING)
+
+    def test_confirm_and_load_reject_out_of_bounds_and_duplicate_geometry(self) -> None:
+        document = _document()
+        _started_track(document, start_frame=0)
+        with self.assertRaises(ManualTrackError):
+            confirm_frame(document, "trk_a", 0, ((1.0, 1.0), (1.0, 1.0)))
+        with self.assertRaises(ManualTrackError):
+            confirm_frame(document, "trk_a", 0, ((0.0, 0.0), (800.0, 0.0)))
+        confirm_frame(document, "trk_a", 0, POINTS_A)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = save_manual_tracks(root, document)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["tracks"][0]["frames"][0]["points"] = [[1.0, 1.0], [1.0, 1.0]]
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaises(ManualTrackDraftCorruptError):
+                load_manual_tracks(root, "sample_1")
+            payload["tracks"][0]["frames"][0]["points"] = [[0.0, 0.0], [900.0, 0.0]]
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaises(ManualTrackDraftCorruptError):
+                load_manual_tracks(root, "sample_1")

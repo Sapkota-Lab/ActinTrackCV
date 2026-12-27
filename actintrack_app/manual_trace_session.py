@@ -293,8 +293,7 @@ class ManualTraceSession:
 
     def accept_and_next(self) -> None:
         self._require_no_unfinished()
-        track = self._require_editable_track()
-        nxt = accept_and_next(self.document, track.track_id, self.frame_index)
+        nxt = accept_and_next(self.document, self.frame_index)
         self._persist()
         if nxt is None or nxt >= self.frame_count:
             return
@@ -310,6 +309,15 @@ class ManualTraceSession:
                 self.selected_track_id = (
                     self.document.tracks[0].track_id if self.document.tracks else None
                 )
+
+    def has_eligible_pending(self) -> bool:
+        if self.editing or self.document.drafts:
+            return False
+        return any(
+            frame_status(track, self.frame_index) == STATUS_PENDING
+            and reference_decision(track, self.frame_index) is not None
+            for track in self.document.tracks
+        )
 
     def selected_status(self) -> str | None:
         if self.selected_track_id is None:
@@ -338,10 +346,19 @@ class ManualTraceSession:
                 raw_width=self.raw_width,
                 raw_height=self.raw_height,
             )
+        stored_path = Path(loaded.source_identity.path)
+        current_path = Path(self.source_path)
+        path_matches = stored_path == current_path or (
+            stored_path.resolve() == current_path.resolve()
+            if stored_path.exists() and current_path.exists()
+            else False
+        )
+        path_missing_after_move = not stored_path.exists()
         if (
             loaded.raw_width != self.raw_width
             or loaded.raw_height != self.raw_height
             or loaded.source_identity.filename != self.source_filename
+            or not (path_matches or path_missing_after_move)
         ):
             raise ManualTraceSessionError(
                 "Saved traces do not match this sample's source identity or raw size."

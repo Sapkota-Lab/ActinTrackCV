@@ -39,7 +39,6 @@ from actintrack_app.schema_compat import (
     draft_structural_orientation_path,
     draft_tracking_path,
     draft_video_structural_orientation_path,
-    manual_tracks_path,
 )
 from actintrack_app.utils import (
     METADATA_DIR,
@@ -243,9 +242,6 @@ def sample_has_derived_state(root: Path, sample_id: str) -> bool:
     video_orientation_draft = draft_video_structural_orientation_path(root, sample_id)
     if video_orientation_draft.is_file():
         return True
-    track_path = manual_tracks_path(root, sample_id)
-    if track_path.is_file():
-        return True
     row = _row_by_sample_id(root, sample_id)
     if not row:
         return False
@@ -293,10 +289,6 @@ def clear_sample_derived_state(root: Path, sample_id: str) -> None:
     video_orientation_draft = draft_video_structural_orientation_path(root, sample_id)
     if video_orientation_draft.is_file():
         video_orientation_draft.unlink(missing_ok=True)
-
-    track_path = manual_tracks_path(root, sample_id)
-    if track_path.is_file():
-        track_path.unlink(missing_ok=True)
 
     for path in collect_processed_artifacts_for_sample(root, row):
         if path.is_file():
@@ -457,6 +449,14 @@ def replace_sample_data(
         return records[0]
 
     sample_id = str(row["sample_id"])
+    from actintrack_app.manual_track_persistence import archive_manual_tracks
+
+    try:
+        archive_manual_tracks(root, sample_id)
+    except Exception as exc:
+        raise ValueError(
+            f"Could not archive manual track annotations before replacement: {exc}"
+        ) from exc
     clear_sample_derived_state(root, sample_id)
 
     raw_dir = get_raw_batch_dir(root, breed, safe)

@@ -308,3 +308,32 @@ class ManualTraceEditorGuiTests(unittest.TestCase):
         oriented = apply_orientation(later, OrientationState())
         self.assertEqual(dialog.canvas._oriented.shape, oriented.shape)
         np.testing.assert_array_equal(dialog.canvas._oriented, oriented)
+
+    def test_reopen_rejects_mismatched_source_identity_or_dimensions(self) -> None:
+        root, sample_id, stored = self._workspace_with_video()
+        dialog = self._open_dialog(root, sample_id, stored)
+        dialog.session.add_named_track("Cable")
+        dialog.session.cancel_edit()
+        dialog.close()
+        with self.assertRaises(Exception) as raised:
+            ManualTraceSession(
+                root=root,
+                sample_id=sample_id,
+                source_path=str(stored),
+                source_filename="other.avi",
+                raw_width=64,
+                raw_height=48,
+                frame_count=4,
+            )
+        self.assertIn("source identity", str(raised.exception))
+        with self.assertRaises(Exception) as raised:
+            ManualTraceSession(
+                root=root,
+                sample_id=sample_id,
+                source_path=str(stored),
+                source_filename=stored.name,
+                raw_width=32,
+                raw_height=32,
+                frame_count=4,
+            )
+        self.assertIn("raw size", str(raised.exception))

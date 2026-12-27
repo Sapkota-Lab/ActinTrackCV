@@ -369,6 +369,10 @@ def resolve_manual_tracks_path(root: Path, data_id: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def manual_tracks_archive_dir(root: Path) -> Path:
+    return Path(root).resolve() / METADATA_DIR / MANUAL_TRACKS_DIR / "archive"
+
+
 def migrate_draft_tracking_filenames(root: Path, id_map: dict[str, str]) -> int:
     """Rename draft files when data_id unchanged (no-op) or copy legacy keys."""
     root = Path(root).resolve()

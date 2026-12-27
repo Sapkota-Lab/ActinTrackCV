@@ -33,10 +33,14 @@ from actintrack_app.sample_service import (
     sample_has_derived_state,
     validate_av_mp4_data_file,
 )
+from actintrack_app.manual_track_persistence import load_manual_tracks, save_manual_tracks
+from actintrack_app.manual_tracks import add_track, confirm_frame, new_manual_track_document
 from actintrack_app.schema_compat import (
     draft_optical_flow_path,
     draft_structural_orientation_path,
     draft_tracking_path,
+    manual_tracks_archive_dir,
+    manual_tracks_path,
 )
 from actintrack_app.utils import DATA_FILES_CSV, METADATA_DIR, SAMPLE_REGISTRY_JSON
 
@@ -150,6 +154,59 @@ class SampleServiceTests(unittest.TestCase):
         self.assertIsNone(get_sample_annotation(self.root, sid))
         self.assertFalse(orientation_draft.exists())
         self.assertFalse(sample_has_derived_state(self.root, sid))
+
+    def _save_tracks(self, sample_id: str, stored_path: str) -> None:
+        document = new_manual_track_document(
+            sample_id=sample_id,
+            source_path=stored_path,
+            source_filename=Path(stored_path).name,
+            raw_width=32,
+            raw_height=32,
+        )
+        add_track(
+            document,
+            track_id="trk_a",
+            name="Filament A",
+            color="#33aa55",
+            start_frame=0,
+        )
+        confirm_frame(document, "trk_a", 0, ((4.0, 5.0), (12.0, 10.0), (20.0, 18.0)))
+        save_manual_tracks(self.root, document)
+
+    def test_clear_keeps_manual_tracks_and_replace_archives_them(self) -> None:
+        batch, row = create_sample_from_data(self.root, self.breed, self.video_a)
+        sid = str(row["sample_id"])
+        self._save_tracks(sid, str(row["stored_path"]))
+        clear_sample_derived_state(self.root, sid)
+        self.assertTrue(manual_tracks_path(self.root, sid).is_file())
+        self.assertIsNotNone(load_manual_tracks(self.root, sid))
+        replace_sample_data(self.root, self.breed, batch["batch_name"], self.video_b)
+        self.assertFalse(manual_tracks_path(self.root, sid).is_file())
+        archives = list(manual_tracks_archive_dir(self.root).glob(f"{sid}.*.json"))
+        self.assertEqual(len(archives), 1)
+        self.assertIsNone(load_manual_tracks(self.root, sid))
+
+    def test_replace_blocks_when_track_archive_fails(self) -> None:
+        batch, row = create_sample_from_data(self.root, self.breed, self.video_a)
+        sid = str(row["sample_id"])
+        stored = str(row["stored_path"])
+        self._save_tracks(sid, stored)
+        with patch(
+            "actintrack_app.manual_track_persistence.archive_manual_tracks",
+            side_effect=OSError("archive failed"),
+        ):
+            with self.assertRaises(ValueError):
+                replace_sample_data(
+                    self.root, self.breed, batch["batch_name"], self.video_b
+                )
+        self.assertTrue(manual_tracks_path(self.root, sid).is_file())
+        self.assertEqual(
+            get_primary_data_row(self.root, self.breed, batch["batch_name"])[
+                "original_filename"
+            ],
+            "source_a.mp4",
+        )
+        self.assertTrue((self.root / stored).is_file())
 
     def test_delete_sample_and_artifacts(self) -> None:
         batch, _row = create_sample_from_data(self.root, self.breed, self.video_a)

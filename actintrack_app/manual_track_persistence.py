@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +25,15 @@ from actintrack_app.manual_tracks import (
     ManualTrackError,
     ManualTrackFrameDecision,
     _require_safe_id,
+    _validated_filament_points,
     _validated_points,
     new_manual_track_document,
 )
-from actintrack_app.schema_compat import MANUAL_TRACKS_DIR, manual_tracks_path
+from actintrack_app.schema_compat import (
+    MANUAL_TRACKS_DIR,
+    manual_tracks_archive_dir,
+    manual_tracks_path,
+)
 from actintrack_app.utils import METADATA_DIR
 
 SNAPSHOT_SCHEMA_VERSION = 1
@@ -264,7 +270,75 @@ def _document_from_dict(
                 f"Duplicate draft for track {draft.track_id!r}."
             )
         document.drafts[draft.track_id] = draft
+    _validate_document_geometry(document)
     return document
+
+
+def archive_manual_tracks(root: Path, sample_id: str) -> Path | None:
+    """Atomically archive a sample's live track file before media replacement.
+
+    Returns the archive path, or ``None`` when no live file exists. The live
+    file is removed only after the archive write succeeds.
+    """
+    sid = _validated_sample_id(sample_id)
+    live = _resolved_track_path(root, sid)
+    if not live.is_file():
+        return None
+    archive_dir = manual_tracks_archive_dir(root)
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest = archive_dir / f"{sid}.{stamp}.json"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{dest.name}.",
+        suffix=".tmp",
+        dir=str(archive_dir),
+    )
+    tmp_path = Path(tmp_name)
+    fd_owned = True
+    try:
+        with os.fdopen(fd, "wb") as outgoing, open(live, "rb") as source:
+            fd_owned = False
+            outgoing.write(source.read())
+            outgoing.flush()
+            os.fsync(outgoing.fileno())
+        os.replace(tmp_path, dest)
+        live.unlink()
+    except Exception:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return dest
+
+
+def _validate_document_geometry(document: ManualTrackDocument) -> None:
+    for track in document.tracks:
+        for decision in track.decisions.values():
+            if decision.status not in {STATUS_CONFIRMED, STATUS_PENDING}:
+                continue
+            try:
+                _validated_filament_points(
+                    decision.points,
+                    raw_width=document.raw_width,
+                    raw_height=document.raw_height,
+                )
+            except ManualTrackError as exc:
+                raise ManualTrackDraftCorruptError(str(exc)) from exc
+    for draft in document.drafts.values():
+        try:
+            _validated_filament_points(
+                draft.points,
+                raw_width=document.raw_width,
+                raw_height=document.raw_height,
+            )
+        except ManualTrackError as exc:
+            raise ManualTrackDraftCorruptError(str(exc)) from exc
 
 
 def _track_from_dict(payload: Any) -> ManualTrack:
