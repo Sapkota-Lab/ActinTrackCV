@@ -75,7 +75,7 @@ class SampleCapabilities:
     def metric_analysis_modes(self) -> tuple[str, ...]:
         """Inspection mode ids exposed in Metric Analysis for this media."""
         if self.is_video:
-            return ("template", "optical_flow")
+            return ("template", "optical_flow", "orientation")
         return ("orientation",)
 
 

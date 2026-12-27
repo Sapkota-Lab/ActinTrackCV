@@ -165,6 +165,8 @@ class MetricAnalysisRerunRefreshTests(unittest.TestCase):
         window._tracking_results_by_sample = {}
         window._tracking_result_stale_by_sample = {}
         window._optical_flow_stale_by_sample = {}
+        window._cropped_metric_mode = "template"
+        window._read_draft_optical_flow_payload = MagicMock(return_value=None)
         window._optical_flow_results_by_sample = {}
         window._of_flow_caches = {}
         window._sample_has_measurable_draft_results = MagicMock(return_value=True)
@@ -226,7 +228,7 @@ class MetricAnalysisRerunRefreshTests(unittest.TestCase):
         self.assertEqual(session_a.cutoff_y_crop, 8.0)
         self.assertTrue(bool(session_a.valid_mask[8, 4]))
         self.assertFalse(bool(session_a.valid_mask[9, 4]))
-        self.assertEqual(session_a.orientation_run_id, "orient-A")
+        self.assertIsNone(session_a.orientation_run_id)
         object_a = id(session_a)
         analysis_object_a = id(session_a.analysis)
 
@@ -262,7 +264,7 @@ class MetricAnalysisRerunRefreshTests(unittest.TestCase):
         self.assertEqual(session_b.cutoff_y_crop, 16.0)
         self.assertTrue(bool(session_b.valid_mask[16, 4]))
         self.assertFalse(bool(session_b.valid_mask[17, 4]))
-        self.assertEqual(session_b.orientation_run_id, "orient-B")
+        self.assertIsNone(session_b.orientation_run_id)
         self.assertNotEqual(id(session_b), object_a)
         self.assertNotEqual(id(session_b.analysis), analysis_object_a)
         self.assertIs(session_b.analysis, analysis_b)
@@ -300,7 +302,7 @@ class MetricAnalysisRerunRefreshTests(unittest.TestCase):
         self.assertEqual(session_b.nucleus_xy_crop, (15.0, 10.0))
         self.assertNotEqual(session_a.nucleus_xy_crop, session_b.nucleus_xy_crop)
         self.assertNotEqual(id(session_a), id(session_b))
-        self.assertEqual(session_b.orientation_run_id, "orient-B")
+        self.assertIsNone(session_b.orientation_run_id)
 
     def test_cutoff_only_change_rebinds_domain_and_cutoff(self) -> None:
         window = self._stub()

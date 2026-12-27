@@ -57,7 +57,9 @@ class MediaCapabilitiesTests(unittest.TestCase):
         self.assertFalse(caps.supports_orientation)
         self.assertTrue(caps.requires_video_timing)
         self.assertFalse(caps.requires_nucleus_for_run)
-        self.assertEqual(caps.metric_analysis_modes, ("template", "optical_flow"))
+        self.assertEqual(
+            caps.metric_analysis_modes, ("template", "optical_flow", "orientation")
+        )
         self.assertTrue(caps.supports(MetricId.GENERAL_MOVEMENT))
         self.assertFalse(caps.supports(MetricId.ORIENTATION))
 

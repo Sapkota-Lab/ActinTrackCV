@@ -162,7 +162,8 @@ class MediaReadinessTests(unittest.TestCase):
             media_type=SampleMediaType.VIDEO,
         )
         self.assertIn("General Movement", text)
-        self.assertNotIn("F-actin Orientation", text)
+        self.assertNotIn("F-actin Orientation (median)", text)
+        self.assertNotIn("Video F-actin Orientation", text)
 
 
 class ImageImportAndDispatchTests(unittest.TestCase):

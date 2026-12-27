@@ -336,6 +336,11 @@ def build_sample_result_rows(
     has_nucleus: bool = True,
     media_type: SampleMediaType | str = SampleMediaType.VIDEO,
     toward_nucleus_px: Optional[float] = None,
+    video_orientation_equal_frame_text: Optional[str] = None,
+    video_orientation_pooled_text: Optional[str] = None,
+    video_orientation_coverage_text: Optional[str] = None,
+    video_orientation_note: str = "",
+    show_video_orientation: bool = False,
 ) -> tuple[SampleResultDisplayRow, ...]:
     """Structured Sample Results rows from persisted display values."""
     caps = capabilities_for(_coerce_media_type(media_type))
@@ -390,6 +395,26 @@ def build_sample_result_rows(
         else:
             primary = format_sample_result_degrees(orientation_deg)
         rows.append(SampleResultDisplayRow("F-actin Orientation (median)", primary))
+    if show_video_orientation and caps.is_video:
+        rows.append(
+            SampleResultDisplayRow(
+                "Video F-actin Orientation (equal-frame median)",
+                video_orientation_equal_frame_text or SAMPLE_RESULT_MISSING,
+                note=video_orientation_note,
+            )
+        )
+        rows.append(
+            SampleResultDisplayRow(
+                "Video F-actin Orientation (pooled median)",
+                video_orientation_pooled_text or SAMPLE_RESULT_MISSING,
+            )
+        )
+        rows.append(
+            SampleResultDisplayRow(
+                "Orientation coverage",
+                video_orientation_coverage_text or SAMPLE_RESULT_MISSING,
+            )
+        )
     if caps.supports_general_movement:
         if tracks_used is None:
             tracks_text = SAMPLE_RESULT_MISSING
@@ -421,6 +446,11 @@ def format_sample_results_summary(
     has_nucleus: bool = True,
     media_type: SampleMediaType | str = SampleMediaType.VIDEO,
     toward_nucleus_px: Optional[float] = None,
+    video_orientation_equal_frame_text: Optional[str] = None,
+    video_orientation_pooled_text: Optional[str] = None,
+    video_orientation_coverage_text: Optional[str] = None,
+    video_orientation_note: str = "",
+    show_video_orientation: bool = False,
 ) -> str:
     """Concise Workbench Sample Results text from persisted display values."""
     lines = [SAMPLE_RESULTS_HEADING]
@@ -440,6 +470,11 @@ def format_sample_results_summary(
         has_nucleus=has_nucleus,
         media_type=media_type,
         toward_nucleus_px=toward_nucleus_px,
+        video_orientation_equal_frame_text=video_orientation_equal_frame_text,
+        video_orientation_pooled_text=video_orientation_pooled_text,
+        video_orientation_coverage_text=video_orientation_coverage_text,
+        video_orientation_note=video_orientation_note,
+        show_video_orientation=show_video_orientation,
     ):
         lines.extend(["", row.label, row.primary])
         if row.secondary:

@@ -294,6 +294,14 @@ from actintrack_app.structural_orientation import (
     render_structural_orientation_overlay,
 )
 from actintrack_app.video_metric_eligibility import evaluate_video_metric_eligibility
+from actintrack_app.video_structural_orientation_display import (
+    compact_sample_result_values,
+    overlay_result_for_original_frame,
+    outcomes_by_frame_from_snapshot,
+    preview_frames_from_indexed_decode,
+    source_frame_index_for_preview_slot,
+    summarize_video_structural_freshness,
+)
 from actintrack_app.video_structural_orientation_freshness import (
     evaluate_video_structural_snapshot_freshness,
 )
@@ -308,10 +316,12 @@ from actintrack_app.preview_workflow import (
     cropped_preview_analysis_from_draft,
     cropped_preview_analysis_from_frames,
     cropped_preview_analysis_from_orientation_image,
+    cropped_preview_analysis_from_video_structural_snapshot,
     draw_metric_analysis_guides,
     is_supported_video_path,
     load_cropped_frame_from_image,
     load_cropped_frames_from_video,
+    read_indexed_cropped_frames_from_video,
     render_cropped_tracking_frame,
 )
 from actintrack_app.roi_workflow import (
@@ -970,6 +980,13 @@ class MainWindow(QMainWindow):
         if self._preview_mode == "cropped_tracking":
             self._show_cropped_metric_settings_view()
             self._update_optical_flow_qc_readout()
+            sid = str(self.__dict__.get("_current_sample_id") or "")
+            if (
+                sid
+                and self._metric_analysis_media_type(sid) is SampleMediaType.VIDEO
+            ):
+                self._rebind_video_metric_preview_for_mode(sid)
+                return
             self._show_cropped_preview_frame(self._preview_frame_index)
 
     def _show_roi_controls_view(self) -> None:
@@ -1475,23 +1492,41 @@ class MainWindow(QMainWindow):
         )
 
     def _sample_has_persisted_metric_drafts(self, sample_id: str) -> bool:
-        return (
-            self._read_draft_tracking_payload(sample_id) is not None
-            or self._read_draft_optical_flow_payload(sample_id) is not None
-        )
+        try:
+            if (
+                self._read_draft_tracking_payload(sample_id) is not None
+                or self._read_draft_optical_flow_payload(sample_id) is not None
+            ):
+                return True
+        except RuntimeError:
+            cached = self.__dict__.get("_tracking_results_by_sample") or {}
+            if sample_id in cached:
+                return True
+        if self._metric_analysis_media_type(sample_id) is not SampleMediaType.VIDEO:
+            return False
+        try:
+            freshness = self._video_structural_freshness_for_sample(sample_id)
+        except Exception:
+            return False
+        return freshness is not None and freshness.presence == "present"
 
     def _resolve_metric_preview_analysis_for_sample(
         self, sample_id: str
     ) -> Optional[CroppedPreviewAnalysis]:
         """Return the current persisted run for inspection without recomputing."""
+        if self._metric_analysis_media_type(sample_id) is SampleMediaType.IMAGE:
+            return self._resolve_image_orientation_preview(sample_id)
+        mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
+        if mode == "orientation" or not self._sample_has_motion_metric_drafts(sample_id):
+            structural = self._resolve_video_structural_preview(sample_id)
+            if structural is not None or mode == "orientation":
+                return structural
         if inspection_is_blocked_by_staleness(
             self._tracking_result_stale_by_sample,
             self._optical_flow_stale_by_sample,
             sample_id,
         ):
             return None
-        if self._metric_analysis_media_type(sample_id) is SampleMediaType.IMAGE:
-            return self._resolve_image_orientation_preview(sample_id)
         draft = self._read_draft_tracking_payload(sample_id)
         draft_run_id = draft_analysis_run_id(draft)
         cached = self._tracking_results_by_sample.get(sample_id)
@@ -1568,6 +1603,101 @@ class MainWindow(QMainWindow):
                 analysis.cutoff_y_crop_px = cutoff.to_crop_local(check.roi_oriented)
         return analysis
 
+    def _sample_has_motion_metric_drafts(self, sample_id: str) -> bool:
+        try:
+            return (
+                self._read_draft_tracking_payload(sample_id) is not None
+                or self._read_draft_optical_flow_payload(sample_id) is not None
+            )
+        except RuntimeError:
+            cached = self.__dict__.get("_tracking_results_by_sample") or {}
+            return sample_id in cached
+
+    def _current_video_structural_snapshot_for_inspection(self, sample_id: str):
+        """Load the current saved video structural snapshot once for inspection."""
+        session = self.__dict__.get("_metric_analysis_session")
+        cached = getattr(session, "video_structural_snapshot", None) if session else None
+        if (
+            cached is not None
+            and str(getattr(session, "sample_id", "") or "") == str(sample_id)
+        ):
+            return cached
+        try:
+            freshness = self._video_structural_freshness_for_sample(sample_id)
+        except Exception:
+            return None
+        if freshness is None or not freshness.is_current:
+            return None
+        return freshness.snapshot
+
+    def _resolve_video_structural_preview(
+        self, sample_id: str
+    ) -> Optional[CroppedPreviewAnalysis]:
+        """Decode saved-run crops for orientation inspection. Does not compute."""
+        snapshot = self._current_video_structural_snapshot_for_inspection(sample_id)
+        if snapshot is None:
+            return None
+        try:
+            path = self._sample_file_path()
+        except Exception:
+            return None
+        if path is None or not path.exists() or not is_supported_video_path(path):
+            return None
+        run_inputs = snapshot.run_inputs
+        try:
+            decoded = read_indexed_cropped_frames_from_video(
+                path,
+                run_inputs.orientation,
+                run_inputs.effective_oriented_crop,
+            )
+        except Exception:
+            return None
+        frames, source_indices = preview_frames_from_indexed_decode(decoded.frames)
+        if not frames:
+            return None
+        analysis = cropped_preview_analysis_from_video_structural_snapshot(
+            frames, snapshot
+        )
+        analysis.valid_mask = run_inputs.valid_mask
+        cutoff = run_inputs.cutoff_boundary
+        if cutoff is not None:
+            analysis.cutoff_y_crop_px = cutoff.to_crop_local(
+                run_inputs.effective_oriented_crop
+            )
+        analysis._video_structural_source_frame_indices = source_indices
+        analysis._video_structural_snapshot = snapshot
+        return analysis
+
+    def _rebind_video_metric_preview_for_mode(self, sample_id: str) -> None:
+        """Switch video inspection frames to the selected mode without recomputing."""
+        analysis = self._resolve_metric_preview_analysis_for_sample(sample_id)
+        if analysis is None:
+            self._show_metric_analysis_mode_empty_state(
+                str(self.__dict__.get("_cropped_metric_mode") or "template")
+            )
+            return
+        snapshot = self.__dict__.get("_metric_analysis_session")
+        cached_snapshot = (
+            getattr(snapshot, "video_structural_snapshot", None)
+            if snapshot is not None
+            else None
+        )
+        self._discard_metric_analysis_inspection_state()
+        if cached_snapshot is not None:
+            analysis._video_structural_snapshot = cached_snapshot
+        self._bind_metric_analysis_inspection(analysis)
+        self._cropped_preview = analysis
+        count = max(1, len(analysis.frames))
+        max_index = max(0, count - 1)
+        if hasattr(self, "slider_frame"):
+            self.slider_frame.setMaximum(max_index)
+        if hasattr(self, "spin_frame"):
+            self.spin_frame.setMaximum(max_index)
+        if hasattr(self, "slider_sample_frame"):
+            self.slider_sample_frame.setMaximum(max_index)
+        index = min(int(self.__dict__.get("_preview_frame_index") or 0), max_index)
+        self._show_cropped_preview_frame(index)
+
     def _discard_metric_analysis_inspection_state(self) -> None:
         """Destroy leftover Metric Analysis canvas/session state from a prior run."""
         self.__dict__["_metric_analysis_session"] = None
@@ -1604,11 +1734,44 @@ class MainWindow(QMainWindow):
                     mask = self._saved_scientific_valid_mask_for_sample(sid, crop)
                 except Exception:
                     mask = None
+        media = (
+            self._metric_analysis_media_type(sid) if sid else SampleMediaType.VIDEO
+        )
         orientation = None
-        if sid:
+        video_snapshot = None
+        source_indices = getattr(
+            analysis, "_video_structural_source_frame_indices", None
+        )
+        if media is SampleMediaType.IMAGE and sid:
             orientation = load_latest_structural_orientation_result(
                 sid, project_root=self.__dict__.get("_project_root")
             )
+        elif media is SampleMediaType.VIDEO and sid:
+            video_snapshot = getattr(analysis, "_video_structural_snapshot", None)
+            if video_snapshot is None:
+                try:
+                    video_snapshot = (
+                        self._current_video_structural_snapshot_for_inspection(sid)
+                    )
+                except Exception:
+                    video_snapshot = None
+            mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
+            if video_snapshot is not None and (
+                mode == "orientation"
+                or getattr(analysis, "_video_structural_snapshot", None) is not None
+            ):
+                run_inputs = video_snapshot.run_inputs
+                mask = run_inputs.valid_mask
+                analysis.nucleus_reference_xy_px = run_inputs.nucleus_xy_px
+                analysis.valid_mask = mask
+                if run_inputs.cutoff_boundary is not None:
+                    analysis.cutoff_y_crop_px = run_inputs.cutoff_boundary.to_crop_local(
+                        run_inputs.effective_oriented_crop
+                    )
+                if source_indices is None:
+                    source_indices = getattr(
+                        analysis, "_video_structural_source_frame_indices", None
+                    )
         if (
             analysis.nucleus_reference_xy_px is None
             and orientation is not None
@@ -1626,9 +1789,24 @@ class MainWindow(QMainWindow):
             cutoff_y_crop=analysis.cutoff_y_crop_px,
             valid_mask=mask,
             orientation_run_id=(
-                orientation.analysis_timestamp_utc if orientation is not None else None
+                video_snapshot.run_id
+                if video_snapshot is not None
+                else (
+                    orientation.analysis_timestamp_utc
+                    if orientation is not None
+                    else None
+                )
             ),
             view_bounds=view_bounds,
+            preview_source_frame_indices=(
+                tuple(source_indices) if source_indices is not None else None
+            ),
+            video_structural_snapshot=video_snapshot,
+            video_structural_outcomes_by_frame=(
+                dict(outcomes_by_frame_from_snapshot(video_snapshot))
+                if video_snapshot is not None
+                else None
+            ),
         )
         self._metric_analysis_session = session
         self.__dict__["_metric_analysis_orientation"] = orientation
@@ -1649,6 +1827,12 @@ class MainWindow(QMainWindow):
             self._show_metric_analysis_placeholder("Select a sample first.", sticky=True)
             return
         if self._metric_analysis_media_type(sid) is SampleMediaType.IMAGE:
+            self._cropped_metric_mode = "orientation"
+        elif (
+            self._metric_analysis_media_type(sid) is SampleMediaType.VIDEO
+            and not self._sample_has_motion_metric_drafts(sid)
+            and self._current_video_structural_snapshot_for_inspection(sid) is not None
+        ):
             self._cropped_metric_mode = "orientation"
         check = self._validate_current_roi()
         if not check.ok or check.roi_oriented is None:
@@ -3135,15 +3319,36 @@ class MainWindow(QMainWindow):
         stale_track = self.__dict__.get("_tracking_result_stale_by_sample") or {}
         stale_of = self.__dict__.get("_optical_flow_stale_by_sample") or {}
         inflight = self.__dict__.get("_metrics_inflight") or set()
-        metrics_stale = sample_is_stale(stale_track, stale_of, sid)
+        motion_present = False
+        if sid:
+            try:
+                motion_present = bool(
+                    self._read_draft_tracking_payload(sid)
+                    or self._read_draft_optical_flow_payload(sid)
+                )
+            except RuntimeError:
+                motion_present = bool(metrics_present)
+        motion_stale = bool(
+            motion_present and sample_is_stale(stale_track, stale_of, sid)
+        )
+        structural_current = False
+        structural_present = False
         if sid and media_type is SampleMediaType.VIDEO:
-            freshness = self._video_structural_freshness_for_sample(sid)
-            if (
-                freshness is not None
-                and freshness.presence == "present"
-                and freshness.freshness != "current"
-            ):
-                metrics_stale = True
+            try:
+                freshness = self._video_structural_freshness_for_sample(sid)
+            except Exception:
+                freshness = None
+            if freshness is not None and freshness.presence in ("present", "corrupt"):
+                structural_present = True
+                structural_current = bool(freshness.is_current)
+        motion_current = bool(motion_present and not motion_stale)
+        if media_type is SampleMediaType.VIDEO:
+            if motion_present or structural_present:
+                metrics_stale = not motion_current and not structural_current
+            else:
+                metrics_stale = sample_is_stale(stale_track, stale_of, sid)
+        else:
+            metrics_stale = sample_is_stale(stale_track, stale_of, sid)
         return snapshot_from_live_inputs(
             WorkbenchLiveInputs(
                 sample_id=sid,
@@ -3292,10 +3497,12 @@ class MainWindow(QMainWindow):
             return
         template = self.load_latest_tracking_result_for_sample(sid)
         of_view = self.load_latest_optical_flow_result_for_sample(sid)
-        orientation = load_latest_structural_orientation_result_view(
-            sid,
-            project_root=self._project_root,
-        )
+        orientation = None
+        if snap.media_type is SampleMediaType.IMAGE:
+            orientation = load_latest_structural_orientation_result_view(
+                sid,
+                project_root=self._project_root,
+            )
         template, of_view = self._attach_live_timing_to_views(template, of_view)
         timing = self.__dict__.get("_timing")
         if timing is not None:
@@ -3309,6 +3516,27 @@ class MainWindow(QMainWindow):
         orient_ok = (
             orientation is not None and orientation.status == "success"
         )
+        video_equal = None
+        video_pooled = None
+        video_coverage = None
+        video_note = ""
+        show_video_orientation = False
+        if snap.media_type is SampleMediaType.VIDEO and snap.has_nucleus:
+            show_video_orientation = True
+            freshness = self._video_structural_freshness_for_sample(sid)
+            summary = summarize_video_structural_freshness(
+                freshness, sample_id=sid, require_current=True
+            )
+            method_errors = (
+                (self.__dict__.get("_metric_method_errors_by_sample") or {}).get(sid)
+                or {}
+            )
+            video_equal, video_pooled, video_coverage, video_note = (
+                compact_sample_result_values(
+                    summary,
+                    failed_rerun_reason=str(method_errors.get("structural") or ""),
+                )
+            )
         rows = build_sample_result_rows(
             sparse_px=template.general_movement_px_per_frame if sparse_ok else None,
             sparse_um_s=template.general_movement if sparse_ok else None,
@@ -3335,6 +3563,11 @@ class MainWindow(QMainWindow):
             timing_confirmed=timing_confirmed,
             has_nucleus=snap.has_nucleus,
             media_type=snap.media_type,
+            video_orientation_equal_frame_text=video_equal,
+            video_orientation_pooled_text=video_pooled,
+            video_orientation_coverage_text=video_coverage,
+            video_orientation_note=video_note,
+            show_video_orientation=show_video_orientation,
         )
         populate_sample_results_rows(self, rows, stale=snap.metrics_stale)
 
@@ -4324,6 +4557,21 @@ class MainWindow(QMainWindow):
         """True when the selected Metric Analysis mode has a persisted current result."""
         sid = str(self.__dict__.get("_current_sample_id") or "")
         if mode == "orientation":
+            if sid and self._metric_analysis_media_type(sid) is SampleMediaType.VIDEO:
+                session = self.__dict__.get("_metric_analysis_session")
+                snapshot = (
+                    getattr(session, "video_structural_snapshot", None)
+                    if session is not None
+                    else None
+                )
+                if snapshot is None:
+                    snapshot = self._current_video_structural_snapshot_for_inspection(
+                        sid
+                    )
+                return bool(
+                    snapshot is not None
+                    and snapshot.result.scientifically_valid_frame_count > 0
+                )
             orientation = self.__dict__.get("_metric_analysis_orientation")
             if orientation is None and sid:
                 orientation = load_latest_structural_orientation_result(
@@ -4389,13 +4637,38 @@ class MainWindow(QMainWindow):
             frame = apply_scientific_domain_to_preview(frame, mask)
         orientation = self.__dict__.get("_metric_analysis_orientation")
         if mode == "orientation":
-            if orientation is None:
-                sid = str(self.__dict__.get("_current_sample_id") or "")
-                orientation = load_latest_structural_orientation_result(
-                    sid, project_root=self.__dict__.get("_project_root")
+            sid = str(self.__dict__.get("_current_sample_id") or "")
+            media = (
+                self._metric_analysis_media_type(sid)
+                if sid
+                else SampleMediaType.IMAGE
+            )
+            if media is SampleMediaType.VIDEO:
+                snapshot = (
+                    getattr(session, "video_structural_snapshot", None)
+                    if session is not None
+                    else None
                 )
-            if orientation is not None and orientation.has_valid_result:
-                frame = render_structural_orientation_overlay(frame, orientation)
+                source_index = source_frame_index_for_preview_slot(
+                    getattr(session, "preview_source_frame_indices", None)
+                    if session is not None
+                    else None,
+                    index,
+                )
+                overlay = None
+                if snapshot is not None and source_index is not None:
+                    overlay = overlay_result_for_original_frame(
+                        snapshot, source_index
+                    )
+                if overlay is not None:
+                    frame = render_structural_orientation_overlay(frame, overlay)
+            else:
+                if orientation is None and sid:
+                    orientation = load_latest_structural_orientation_result(
+                        sid, project_root=self.__dict__.get("_project_root")
+                    )
+                if orientation is not None and orientation.has_valid_result:
+                    frame = render_structural_orientation_overlay(frame, orientation)
         nucleus_xy = None
         cutoff_y = None
         if session is not None:
@@ -4441,6 +4714,17 @@ class MainWindow(QMainWindow):
         self.slider_sample_frame.blockSignals(False)
         h, w = frame.shape[:2]
         frame_text = f"Frame {index + 1} / {count}"
+        source_index = None
+        if mode == "orientation" and session is not None:
+            source_index = source_frame_index_for_preview_slot(
+                getattr(session, "preview_source_frame_indices", None),
+                index,
+            )
+        if source_index is not None:
+            frame_text = (
+                f"Frame {index + 1} / {count} "
+                f"(source index {source_index})"
+            )
         if hasattr(self, "lbl_sample_frame"):
             self.lbl_sample_frame.setText(frame_text)
         self.lbl_frame_info.setText(

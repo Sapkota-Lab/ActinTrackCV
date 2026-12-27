@@ -67,6 +67,13 @@ class MetricAnalysisInspectionSession:
     valid_mask: np.ndarray | None
     orientation_run_id: str | None = None
     view_bounds: tuple[int, int, int, int] | None = None
+    preview_source_frame_indices: tuple[int, ...] | None = None
+    video_structural_snapshot: object | None = field(
+        default=None, compare=False, repr=False
+    )
+    video_structural_outcomes_by_frame: dict | None = field(
+        default=None, compare=False, repr=False
+    )
 
 
 def load_cropped_frames_from_video(
@@ -657,6 +664,33 @@ def cropped_preview_analysis_from_orientation_image(
         mean_track_length_frames=0.0,
         nucleus_reference_xy_px=nucleus_xy_px,
         analysis_run_id=run_id,
+    )
+
+
+def cropped_preview_analysis_from_video_structural_snapshot(
+    frames: list[np.ndarray],
+    snapshot,
+) -> CroppedPreviewAnalysis:
+    """Build a Metric Analysis preview from a saved video structural run.
+
+    Display only. Does not recompute angles. Nucleus comes from that run.
+    """
+    nucleus_xy_px = None
+    run_inputs = getattr(snapshot, "run_inputs", None)
+    if run_inputs is not None:
+        nucleus_xy_px = getattr(run_inputs, "nucleus_xy_px", None)
+    return CroppedPreviewAnalysis(
+        frames=frames,
+        tracks=[],
+        starting_points=[],
+        downward_velocity_index_um_per_s=0.0,
+        general_movement_index_um_per_s=0.0,
+        num_tracks_with_valid_steps=0,
+        total_valid_steps=0,
+        mean_track_length_frames=0.0,
+        nucleus_reference_xy_px=nucleus_xy_px,
+        analysis_run_id=str(getattr(snapshot, "run_id", "") or ""),
+        valid_mask=getattr(run_inputs, "valid_mask", None) if run_inputs is not None else None,
     )
 
 
