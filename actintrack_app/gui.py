@@ -673,6 +673,7 @@ class MainWindow(QMainWindow):
         self._nucleus_cutoff_alignment_review = False
         self._optical_flow_results_by_sample: dict[str, OpticalFlowResult] = {}
         self._optical_flow_stale_by_sample: dict[str, bool] = {}
+        self._image_result_stale_by_sample: dict[str, bool] = {}
         self._of_flow_caches: dict[str, OpticalFlowFlowCache] = {}
         # Per-Sample explicit metric compute state (decoupled from the live canvas).
         self._metrics_inflight: set[str] = set()
@@ -1976,6 +1977,9 @@ class MainWindow(QMainWindow):
 
     def _on_tracking_setting_changed(self, *_args: object) -> None:
         if self._current_sample_id:
+            if self._sample_media_type_for_id(self._current_sample_id) is SampleMediaType.IMAGE:
+                self._update_metric_freshness_label()
+                return
             set_sample_stale(
                 self._tracking_result_stale_by_sample,
                 self._optical_flow_stale_by_sample,
@@ -1986,6 +1990,9 @@ class MainWindow(QMainWindow):
 
     def _on_optical_flow_setting_changed(self, *_args: object) -> None:
         if self._current_sample_id:
+            if self._sample_media_type_for_id(self._current_sample_id) is SampleMediaType.IMAGE:
+                self._update_metric_freshness_label()
+                return
             self._optical_flow_stale_by_sample[self._current_sample_id] = True
             self._clear_of_flow_cache(self._current_sample_id)
             self._update_optical_flow_qc_readout()
@@ -2732,6 +2739,10 @@ class MainWindow(QMainWindow):
             return
         if not self._sample_has_measurable_draft_results(sample_id):
             return
+        if self._sample_media_type_for_id(sample_id) is SampleMediaType.IMAGE:
+            stale_image = self.__dict__.setdefault("_image_result_stale_by_sample", {})
+            stale_image[sample_id] = True
+            return
         set_sample_stale(
             self._tracking_result_stale_by_sample,
             self._optical_flow_stale_by_sample,
@@ -2748,9 +2759,13 @@ class MainWindow(QMainWindow):
             geometry_changed=True,
         )
         if effects.mark_stale:
-            stale_track = self.__dict__.setdefault("_tracking_result_stale_by_sample", {})
-            stale_of = self.__dict__.setdefault("_optical_flow_stale_by_sample", {})
-            set_sample_stale(stale_track, stale_of, sample_id)
+            if self._sample_media_type_for_id(sample_id) is SampleMediaType.IMAGE:
+                stale_image = self.__dict__.setdefault("_image_result_stale_by_sample", {})
+                stale_image[sample_id] = True
+            else:
+                stale_track = self.__dict__.setdefault("_tracking_result_stale_by_sample", {})
+                stale_of = self.__dict__.setdefault("_optical_flow_stale_by_sample", {})
+                set_sample_stale(stale_track, stale_of, sample_id)
         # Drop live preview caches so outdated overlays cannot masquerade as current.
         tracking_cache = self.__dict__.get("_tracking_results_by_sample")
         if isinstance(tracking_cache, dict):
@@ -2915,6 +2930,25 @@ class MainWindow(QMainWindow):
             inputs,
         )
 
+    def _image_results_are_stale(self, sample_id: str | None) -> bool:
+        sid = str(sample_id or "").strip()
+        if not sid:
+            return False
+        if not self._sample_has_measurable_draft_results(sid):
+            return False
+        flags = self.__dict__.get("_image_result_stale_by_sample") or {}
+        if flags.get(sid):
+            return True
+        try:
+            manual = self._manual_measurement_freshness_for_sample(sid)
+        except Exception:
+            return False
+        return bool(
+            manual is not None
+            and manual.presence == "present"
+            and manual.freshness == "stale"
+        )
+
     def _manual_measurement_freshness_for_sample(self, sample_id: str):
         project_root = self.__dict__.get("_project_root")
         if not isinstance(project_root, Path):
@@ -3056,6 +3090,12 @@ class MainWindow(QMainWindow):
                     of_draft.unlink()
                 except OSError:
                     pass
+            stale_track = self.__dict__.get("_tracking_result_stale_by_sample")
+            if isinstance(stale_track, dict):
+                stale_track.pop(sample_id, None)
+            stale_of = self.__dict__.get("_optical_flow_stale_by_sample")
+            if isinstance(stale_of, dict):
+                stale_of.pop(sample_id, None)
 
         had_error = False
         ok_any = False
@@ -3241,6 +3281,9 @@ class MainWindow(QMainWindow):
             or (manual_failed and ok_any)
         )
         self._metric_error_by_sample[sample_id] = (had_error and not ok_any) or partial_failure
+        if media_type is SampleMediaType.IMAGE:
+            stale_image = self.__dict__.setdefault("_image_result_stale_by_sample", {})
+            stale_image.pop(sample_id, None)
         method_error_store = self.__dict__.setdefault(
             "_metric_method_errors_by_sample", {}
         )
@@ -3479,12 +3522,16 @@ class MainWindow(QMainWindow):
             running=False,
             track=track,
             optical_flow=of_payload,
-            stale=sample_is_stale(
-                self.__dict__.get("_tracking_result_stale_by_sample") or {},
-                self.__dict__.get("_optical_flow_stale_by_sample") or {},
-                sid,
-            )
-            and (track is not None or of_payload is not None),
+            stale=(
+                False
+                if media is SampleMediaType.IMAGE
+                else sample_is_stale(
+                    self.__dict__.get("_tracking_result_stale_by_sample") or {},
+                    self.__dict__.get("_optical_flow_stale_by_sample") or {},
+                    sid,
+                )
+                and (track is not None or of_payload is not None)
+            ),
             error_flag=bool(
                 (self.__dict__.get("_metric_error_by_sample") or {}).get(sid)
             ),
@@ -3493,6 +3540,11 @@ class MainWindow(QMainWindow):
             video_structural_present=video_structural_present,
             video_structural_ok=video_structural_ok,
             video_structural_stale=video_structural_stale,
+            image_stale=(
+                self._image_results_are_stale(sid)
+                if media is SampleMediaType.IMAGE
+                else False
+            ),
         )
 
     def _last_analyzed_at_for_sample(self, sid: str) -> Optional[datetime]:
@@ -3588,7 +3640,7 @@ class MainWindow(QMainWindow):
             else:
                 metrics_stale = sample_is_stale(stale_track, stale_of, sid)
         else:
-            metrics_stale = sample_is_stale(stale_track, stale_of, sid)
+            metrics_stale = bool(sid) and self._image_results_are_stale(sid)
         return snapshot_from_live_inputs(
             WorkbenchLiveInputs(
                 sample_id=sid,
@@ -3690,6 +3742,9 @@ class MainWindow(QMainWindow):
         """Hide video-only controls for IMAGE samples; restore for VIDEO."""
         caps = snap.capabilities
         is_image = caps.is_image
+        nucleus_label = self.__dict__.get("lbl_nucleus_section")
+        if nucleus_label is not None:
+            nucleus_label.setText("Nucleus" if is_image else "Nucleus (optional)")
         timing_label = self.__dict__.get("lbl_timing_detected")
         if timing_label is not None:
             timing_label.setVisible(False)

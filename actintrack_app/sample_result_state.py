@@ -115,6 +115,7 @@ def classify_metric_state(
     video_structural_present: bool = False,
     video_structural_ok: bool = False,
     video_structural_stale: bool = False,
+    image_stale: bool = False,
 ) -> MetricState:
     """Classify Workbench metric status without touching science."""
     if not sample_id:
@@ -132,7 +133,7 @@ def classify_metric_state(
         orientation_ok = bool(orientation.get("has_valid_result"))
         if error_flag or not orientation_ok:
             return "error"
-        if stale:
+        if image_stale or stale:
             return "stale"
         return "analyzed"
     if not track_present and not of_present and not video_structural_present:
