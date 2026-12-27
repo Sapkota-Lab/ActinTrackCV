@@ -133,12 +133,6 @@ class ManualFilamentOrientationWindow(QMainWindow):
         summaries.addWidget(self.lbl_equal_filaments)
         summaries.addStretch(1)
         layout.addLayout(summaries)
-        self.lbl_summaries = QLabel("")
-        self.lbl_summaries.setWordWrap(True)
-        self.lbl_summaries.setToolTip(
-            f"{ALL_LOCATIONS_TOOLTIP}\n{EQUAL_FRAMES_TOOLTIP}\n{EQUAL_FILAMENTS_TOOLTIP}"
-        )
-        layout.addWidget(self.lbl_summaries)
         self.tbl_track_frames = _table(
             ["Track", "Source", "Display", "Median (°)", "Count"]
         )
@@ -170,10 +164,26 @@ class ManualFilamentOrientationWindow(QMainWindow):
         self.list_tracks.itemSelectionChanged.connect(self._sync_export_buttons)
         self.spin_start.valueChanged.connect(self._sync_export_buttons)
         self.spin_end.valueChanged.connect(self._sync_export_buttons)
+        self.tabs.currentChanged.connect(self._restretch_tables)
         self._display: ManualFilamentOrientationDisplay | None = None
         self._base: ManualFilamentOrientationDisplay | None = None
         self._populate_tracks()
         self.refresh()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._restretch_tables()
+
+    def _restretch_tables(self, *_args: object) -> None:
+        tables = (
+            getattr(self, "tbl_track_frames", None),
+            getattr(self, "tbl_coverage", None),
+            getattr(self, "tbl_frames", None),
+            getattr(self, "tbl_tracks", None),
+        )
+        for table in tables:
+            if table is not None:
+                _stretch_table_columns(table)
 
     def refresh(self) -> None:
         selected = self._pending_track_ids()
@@ -427,11 +437,6 @@ class ManualFilamentOrientationWindow(QMainWindow):
         self.lbl_equal_filaments.setText(
             f"Equal filaments: {_ui_degrees(equal_filaments)}"
         )
-        self.lbl_summaries.setText(
-            f"All locations: {_ui_degrees(all_locations)}\n"
-            f"Equal frames: {_ui_degrees(equal_frames)}\n"
-            f"Equal filaments: {_ui_degrees(equal_filaments)}"
-        )
 
 
 def _window_stylesheet() -> str:
@@ -522,13 +527,8 @@ def _table(headers: list[str]) -> QTableWidget:
     header.setDefaultAlignment(
         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
     )
-    header.setStretchLastSection(True)
-    for column in range(table.columnCount()):
-        header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-    if table.columnCount():
-        header.setSectionResizeMode(
-            table.columnCount() - 1, QHeaderView.ResizeMode.Stretch
-        )
+    header.setStretchLastSection(False)
+    _stretch_table_columns(table)
     return table
 
 
@@ -545,13 +545,40 @@ def _fill(
             if c == 0 and tooltips is not None and r < len(tooltips):
                 item.setToolTip(tooltips[r])
             table.setItem(r, c, item)
-    table.resizeColumnsToContents()
+    _stretch_table_columns(table)
+
+
+def _stretch_table_columns(table: QTableWidget) -> None:
+    """Fit headers and cell text, then share leftover width across columns."""
     header = table.horizontalHeader()
-    if table.columnCount():
-        header.setSectionResizeMode(
-            table.columnCount() - 1, QHeaderView.ResizeMode.Stretch
+    header.setStretchLastSection(False)
+    table.resizeColumnsToContents()
+    fitted: list[int] = []
+    for column in range(table.columnCount()):
+        item = table.horizontalHeaderItem(column)
+        label = "" if item is None else item.text()
+        fitted.append(
+            max(
+                header.sectionSize(column),
+                header.fontMetrics().horizontalAdvance(label) + 18,
+                header.minimumSectionSize(),
+            )
         )
+    available = max(table.viewport().width(), sum(fitted))
+    extra = max(0, available - sum(fitted))
+    weights = [2 if column in {0, table.columnCount() - 1} else 1 for column in range(table.columnCount())]
+    weight_total = sum(weights) or 1
+    widths = [
+        fitted[column] + (extra * weights[column]) // weight_total
+        for column in range(table.columnCount())
+    ]
+    leftover = available - sum(widths)
+    if widths:
+        widths[-1] += leftover
+    for column, width in enumerate(widths):
+        header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+        table.setColumnWidth(column, width)
 
 
 def _ui_degrees(value: float | None) -> str:
-    return "—" if value is None else f"{float(value):.3f}"
+    return "—" if value is None else f"{float(value):.3f}°"

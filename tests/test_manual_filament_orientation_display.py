@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from actintrack_app.annotation_schema import build_sample_annotation
 from actintrack_app.condition_group_manager import create_condition_group
@@ -85,6 +85,31 @@ SIX_TRACKS = (
     ("trk_e", "Cord", "#ba68c8", ((18.0, 12.0), (30.0, 18.0), (42.0, 26.0))),
     ("trk_f", "Filament", "#4db6ac", ((20.0, 32.0), (32.0, 24.0), (44.0, 18.0))),
 )
+
+
+def _summary_label_texts(window: ManualFilamentOrientationWindow) -> list[str]:
+    prefixes = ("All locations:", "Equal frames:", "Equal filaments:")
+    found = [
+        label.text()
+        for label in window.findChildren(QLabel)
+        if label.text().startswith(prefixes)
+    ]
+    ordered: list[str] = []
+    for prefix in prefixes:
+        ordered.extend(text for text in found if text.startswith(prefix))
+    return ordered
+
+
+def _assert_table_columns_fill(test: unittest.TestCase, table) -> None:
+    header = table.horizontalHeader()
+    total = sum(header.sectionSize(column) for column in range(table.columnCount()))
+    test.assertGreaterEqual(total, table.viewport().width() - 2)
+    for column in range(table.columnCount()):
+        label = table.horizontalHeaderItem(column).text()
+        test.assertGreaterEqual(
+            header.sectionSize(column),
+            header.fontMetrics().horizontalAdvance(label),
+        )
 
 
 def _solid_frame(value: int) -> np.ndarray:
@@ -362,8 +387,16 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
             root, sample_id, media_path=stored, sample_label="clip"
         )
         try:
-            self.assertIn("—", window.lbl_summaries.text())
-            self.assertNotIn("0.0", window.lbl_summaries.text())
+            self.assertFalse(hasattr(window, "lbl_summaries"))
+            self.assertIn("—", window.lbl_all_locations.text())
+            self.assertIn("—", window.lbl_equal_frames.text())
+            self.assertIn("—", window.lbl_equal_filaments.text())
+            self.assertNotIn("0.0", window.lbl_all_locations.text())
+            self.assertEqual(_summary_label_texts(window), [
+                "All locations: —",
+                "Equal frames: —",
+                "Equal filaments: —",
+            ])
             self.assertFalse(window.btn_copy.isEnabled())
             self.assertFalse(window.btn_csv.isEnabled())
             self.assertTrue(window.lbl_status.text())
@@ -387,20 +420,23 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
             view = inspectors[0]
             self.assertIsInstance(view, ManualFilamentOrientationWindow)
             self.assertTrue(view._display is not None and view._display.is_current)
-            self.assertIn("All locations", view.lbl_summaries.text())
-            self.assertIn("Equal frames", view.lbl_summaries.text())
-            self.assertIn("Equal filaments", view.lbl_summaries.text())
+            self.assertFalse(hasattr(view, "lbl_summaries"))
+            self.assertEqual(len(_summary_label_texts(view)), 3)
+            self.assertTrue(view.lbl_all_locations.text().startswith("All locations:"))
+            self.assertTrue(view.lbl_equal_frames.text().startswith("Equal frames:"))
+            self.assertTrue(view.lbl_equal_filaments.text().startswith("Equal filaments:"))
             self.assertIn("per-frame equal-filament summaries", view.lbl_equal_frames.toolTip())
             self.assertIn("per-track equal-frame summaries", view.lbl_equal_filaments.toolTip())
             self.assertIn("accepted local samples", view.lbl_all_locations.toolTip())
-            self.assertNotIn("median of per-frame", view.lbl_summaries.text())
+            self.assertNotIn("median of per-frame", view.lbl_all_locations.text())
             self.assertGreater(view.tbl_track_frames.rowCount(), 0)
             self.assertGreater(view.tbl_coverage.rowCount(), 0)
             self.assertEqual(view.list_tracks.item(0).text(), "Cable")
             self.assertEqual(view.list_tracks.item(0).toolTip(), "trk_a")
             self.assertEqual(view.tbl_track_frames.item(0, 0).text(), "Cable")
             self.assertEqual(view.tbl_track_frames.item(0, 0).toolTip(), "trk_a")
-            self.assertRegex(view.lbl_all_locations.text(), r"All locations: -?\d+\.\d{3}$")
+            self.assertRegex(view.lbl_all_locations.text(), r"All locations: -?\d+\.\d{3}°$")
+            self.assertRegex(view.tbl_track_frames.item(0, 3).text(), r"^-?\d+\.\d{3}°$")
             self.assertNotRegex(view.tbl_track_frames.item(0, 3).text(), r"\d+\.\d{4,}")
             pooled = view._display.video_pooled_median_deg
             self.assertIsNotNone(pooled)
@@ -423,7 +459,12 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
             view.list_tracks.clearSelection()
             view.refresh()
             self.assertIsNone(view._display.video_pooled_median_deg)
-            self.assertIn("—", view.lbl_summaries.text())
+            self.assertIn("—", view.lbl_all_locations.text())
+            self.assertEqual(_summary_label_texts(view), [
+                "All locations: —",
+                "Equal frames: —",
+                "Equal filaments: —",
+            ])
             view.close()
             reopened = ManualFilamentOrientationWindow(
                 root, sample_id, media_path=stored, sample_label="clip"
@@ -523,12 +564,24 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
                 view.resize(1100, 760)
                 QApplication.processEvents()
                 self.assertGreater(view.tbl_track_frames.width(), 400)
+                self.assertFalse(hasattr(view, "lbl_summaries"))
+                self.assertEqual(len(_summary_label_texts(view)), 3)
+                self.assertTrue(view.lbl_all_locations.isVisible())
+                self.assertTrue(view.lbl_equal_frames.isVisible())
+                self.assertTrue(view.lbl_equal_filaments.isVisible())
+                _assert_table_columns_fill(self, view.tbl_track_frames)
+                view.tabs.setCurrentWidget(view.tbl_frames)
+                QApplication.processEvents()
+                _assert_table_columns_fill(self, view.tbl_frames)
+                view.tabs.setCurrentWidget(view.tbl_track_frames)
                 pooled = view._display.video_pooled_median_deg
                 self.assertIsNotNone(pooled)
                 self.assertEqual(
                     view.lbl_all_locations.text(),
-                    f"All locations: {float(pooled):.3f}",
+                    f"All locations: {float(pooled):.3f}°",
                 )
+                self.assertRegex(view.lbl_equal_frames.text(), r"Equal frames: -?\d+\.\d{3}°$")
+                self.assertRegex(view.lbl_equal_filaments.text(), r"Equal filaments: -?\d+\.\d{3}°$")
                 self.assertIn(snapshot.run_id, view.lbl_status.toolTip())
                 self.assertNotIn(snapshot.run_id, view.lbl_status.text())
                 csv_text = manual_filament_orientation_csv(view._display)
@@ -593,7 +646,7 @@ class ManualFilamentOrientationFlowTests(unittest.TestCase):
                 self.assertFalse(view.btn_csv.isEnabled())
                 self.assertIn("outdated", view.lbl_status.text().lower())
                 self.assertEqual(view.tbl_track_frames.rowCount(), 0)
-                self.assertIn("—", view.lbl_summaries.text())
+                self.assertIn("—", view.lbl_all_locations.text())
             finally:
                 view.close()
         finally:
