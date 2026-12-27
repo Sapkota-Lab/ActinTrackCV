@@ -2,11 +2,12 @@
 
 No second redundant workflow enum is stored. Callers compose CellRegion,
 derived computational crop, optional nucleus, required cutoff, media
-capabilities, timing (video only), and metric freshness into UI gating.
+capabilities, timing (video motion), confirmed nucleus (video structural
+orientation), and metric freshness into UI gating.
 
 Legacy ``crop_confirmed`` remains readable for old projects but no longer
 drives researcher-facing readiness. Product gating uses CellRegion, cutoff,
-media capabilities, and (for VIDEO) valid video timing.
+media capabilities, and (for VIDEO) valid video timing or a confirmed nucleus.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ class WorkflowSnapshot:
     metrics_stale: bool = False
     metrics_running: bool = False
     nucleus_alignment_needs_review: bool = False
+    nucleus_pending_review: bool = False
     media_type: SampleMediaType = SampleMediaType.VIDEO
 
     @property
@@ -78,11 +80,15 @@ class WorkflowSnapshot:
         ):
             return False
         caps = self.capabilities
-        if caps.requires_video_timing and not self.has_valid_video_timing:
-            return False
-        if caps.requires_nucleus_for_run and not self.has_nucleus:
-            return False
-        return True
+        if caps.is_image:
+            return bool(self.has_nucleus)
+        if self.has_valid_video_timing:
+            return True
+        return bool(self.has_nucleus) and not self._video_nucleus_pending_review
+
+    @property
+    def _video_nucleus_pending_review(self) -> bool:
+        return bool(self.nucleus_pending_review or self.nucleus_alignment_needs_review)
 
     @property
     def metrics_current(self) -> bool:
@@ -105,11 +111,17 @@ class WorkflowSnapshot:
         if not self.has_cutoff:
             return "Set the Measurement Cutoff to continue."
         caps = self.capabilities
-        if caps.requires_video_timing and not self.has_valid_video_timing:
-            return "Valid acquisition timing is required"
-        if caps.requires_nucleus_for_run and not self.has_nucleus:
-            return "Set the nucleus to run F-actin Orientation"
-        return None
+        if caps.is_image:
+            if not self.has_nucleus:
+                return "Set the nucleus to run F-actin Orientation"
+            return None
+        if self.has_valid_video_timing:
+            return None
+        if self.has_nucleus and not self._video_nucleus_pending_review:
+            return None
+        if self.has_nucleus and self._video_nucleus_pending_review:
+            return "Nucleus is pending review"
+        return "Valid acquisition timing is required"
 
     def metric_analysis_block_reason(self) -> str | None:
         if not self.has_sample:
@@ -132,7 +144,13 @@ class WorkflowSnapshot:
         caps = self.capabilities
         if caps.requires_nucleus_for_run and not self.has_nucleus:
             return "Set the nucleus to continue."
-        if caps.requires_video_timing and not self.has_valid_video_timing:
+        if (
+            caps.is_video
+            and not self.has_valid_video_timing
+            and not (self.has_nucleus and not self._video_nucleus_pending_review)
+        ):
+            if self.has_nucleus and self._video_nucleus_pending_review:
+                return "Nucleus is pending review — structural orientation cannot run."
             return "Acquisition timing is unavailable — calibrated metrics cannot run."
         if self.metrics_running:
             return "Running metrics…"
@@ -191,6 +209,7 @@ def build_workflow_snapshot(
     has_valid_video_timing: bool | None = None,
     has_cutoff: bool = False,
     nucleus_alignment_needs_review: bool = False,
+    nucleus_pending_review: bool = False,
     media_type: SampleMediaType | str = SampleMediaType.VIDEO,
 ) -> WorkflowSnapshot:
     video_timing_ready = (
@@ -211,6 +230,7 @@ def build_workflow_snapshot(
         metrics_stale=bool(metrics_stale),
         metrics_running=bool(metrics_running),
         nucleus_alignment_needs_review=bool(nucleus_alignment_needs_review),
+        nucleus_pending_review=bool(nucleus_pending_review),
         media_type=_coerce_media_type(media_type),
     )
 
@@ -233,6 +253,7 @@ class WorkbenchLiveInputs:
     metrics_stale: bool
     metrics_running: bool
     nucleus_alignment_needs_review: bool = False
+    nucleus_pending_review: bool = False
     media_type: SampleMediaType = SampleMediaType.VIDEO
 
 
@@ -251,6 +272,7 @@ def snapshot_from_live_inputs(inputs: WorkbenchLiveInputs) -> WorkflowSnapshot:
         metrics_stale=bool(inputs.metrics_stale),
         metrics_running=bool(inputs.metrics_running),
         nucleus_alignment_needs_review=bool(inputs.nucleus_alignment_needs_review),
+        nucleus_pending_review=bool(inputs.nucleus_pending_review),
         media_type=inputs.media_type,
     )
 

@@ -87,7 +87,7 @@ class WorkflowSnapshotGatingTests(unittest.TestCase):
             has_crop=True,
             crop_confirmed=True,
             has_cell_region=True,
-            has_nucleus=True,
+            has_nucleus=False,
             has_cutoff=True,
             timing_confirmed=False,
             metrics_present=False,
@@ -96,6 +96,19 @@ class WorkflowSnapshotGatingTests(unittest.TestCase):
         self.assertEqual(
             snap.run_metrics_block_reason(), "Valid acquisition timing is required"
         )
+        structural_ready = build_workflow_snapshot(
+            has_sample=True,
+            has_crop=True,
+            crop_confirmed=True,
+            has_cell_region=True,
+            has_nucleus=True,
+            has_cutoff=True,
+            timing_confirmed=False,
+            metrics_present=False,
+            metrics_stale=False,
+        )
+        self.assertTrue(structural_ready.ready_to_run)
+        self.assertIsNone(structural_ready.run_metrics_block_reason())
 
     def test_ready_enables_run_but_not_metric_analysis(self) -> None:
         snap = build_workflow_snapshot(

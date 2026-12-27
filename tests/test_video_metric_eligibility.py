@@ -150,7 +150,20 @@ class VideoMetricEligibilityTests(unittest.TestCase):
             metrics_stale=False,
             media_type=SampleMediaType.VIDEO,
         )
-        self.assertFalse(video_no_timing.ready_to_run)
+        self.assertTrue(video_no_timing.ready_to_run)
+        video_no_timing_no_nucleus = build_workflow_snapshot(
+            has_sample=True,
+            has_crop=True,
+            has_cell_region=True,
+            has_nucleus=False,
+            has_cutoff=True,
+            timing_confirmed=False,
+            has_valid_video_timing=False,
+            metrics_present=False,
+            metrics_stale=False,
+            media_type=SampleMediaType.VIDEO,
+        )
+        self.assertFalse(video_no_timing_no_nucleus.ready_to_run)
 
 
 if __name__ == "__main__":

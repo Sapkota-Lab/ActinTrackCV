@@ -4,7 +4,8 @@ VIDEO → tracking + Optical Flow (+ Toward Nucleus when nucleus present)
 IMAGE → structural F-actin Orientation only
 
 Does not fabricate timing or synthesize frames for images.
-Does not compute orientation on video samples.
+Video motion remains tracking + optical flow. Structural video orientation
+is computed separately and persisted as a VO-2A snapshot.
 """
 
 from __future__ import annotations
@@ -33,7 +34,16 @@ from actintrack_app.preview_workflow import (
 )
 from actintrack_app.structural_orientation import (
     StructuralOrientationResult,
+    StructuralOrientationSettings,
     compute_structural_orientation,
+)
+from actintrack_app.video_structural_orientation import (
+    VideoStructuralOrientationResult,
+    compute_video_structural_orientation_from_path,
+)
+from actintrack_app.video_structural_orientation_persistence import (
+    VideoStructuralOrientationRunInputs,
+    save_video_structural_orientation_snapshot,
 )
 from actintrack_app.timing_provenance import TimingMetadata, probe_video_playback_fps
 
@@ -155,6 +165,48 @@ def compute_video_metrics(
 
     if result.had_error and not result.ok_any:
         result.status = "error"
+    return result
+
+
+# Structural video orientation uses the indexed VO-1 reader so decode coverage
+# stays explicit. Motion keeps load_cropped_frames_from_video. The loaders stay
+# isolated because their coverage semantics differ.
+VIDEO_STRUCTURAL_DECODE_ISOLATION = (
+    "Structural video orientation uses indexed sequential decode; "
+    "motion keeps the existing cropped-frame loader."
+)
+
+
+def compute_and_persist_video_structural_orientation(
+    *,
+    root: Path,
+    path: Path,
+    orientation: OrientationState,
+    roi: RectROI,
+    sample_id: str,
+    run_id: str,
+    run_inputs: VideoStructuralOrientationRunInputs,
+    nucleus_xy_px: tuple[float, float] | None,
+    valid_mask: np.ndarray | None,
+    settings: StructuralOrientationSettings | None = None,
+) -> VideoStructuralOrientationResult:
+    """Run VO-1 on one video and atomically persist the VO-2A snapshot."""
+    result = compute_video_structural_orientation_from_path(
+        path,
+        orientation,
+        roi,
+        sample_id=sample_id,
+        nucleus_xy_px=nucleus_xy_px,
+        valid_mask=valid_mask,
+        settings=settings,
+    )
+    save_video_structural_orientation_snapshot(
+        root,
+        sample_id,
+        result,
+        run_id=run_id,
+        run_inputs=run_inputs,
+    )
     return result
 
 

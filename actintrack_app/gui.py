@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -280,11 +281,25 @@ from actintrack_app.media_capabilities import (
     is_product_media_path,
     media_type_from_sample_row,
 )
-from actintrack_app.metrics_compute import dispatch_metrics_compute
+from actintrack_app.metrics_compute import (
+    compute_and_persist_video_structural_orientation,
+    dispatch_metrics_compute,
+)
 from actintrack_app.structural_orientation import (
+    ALGORITHM_NAME,
+    ALGORITHM_VERSION,
     StructuralOrientationResult,
+    StructuralOrientationSettings,
     compute_structural_orientation,
     render_structural_orientation_overlay,
+)
+from actintrack_app.video_metric_eligibility import evaluate_video_metric_eligibility
+from actintrack_app.video_structural_orientation_freshness import (
+    evaluate_video_structural_snapshot_freshness,
+)
+from actintrack_app.video_structural_orientation_persistence import (
+    VideoStructuralOrientationRunInputs,
+    VideoStructuralOrientationSourceIdentity,
 )
 from actintrack_app.preview_workflow import (
     CroppedPreviewAnalysis,
@@ -1779,6 +1794,7 @@ class MainWindow(QMainWindow):
                     pass
 
     def _invalidate_structural_orientation_for_sample(self, sample_id: str) -> None:
+        """Delete the IMAGE structural draft only. Video snapshots stay put."""
         if self._project_root is None:
             return
         draft_path = self._draft_structural_orientation_json_path(sample_id)
@@ -2359,12 +2375,22 @@ class MainWindow(QMainWindow):
             return None
         return data if isinstance(data, dict) else None
 
-    def _sample_has_measurable_draft_results(self, sample_id: str) -> bool:
+    def _sample_has_measurable_motion_draft_results(self, sample_id: str) -> bool:
         return draft_results_are_measurable(
             self._read_draft_tracking_payload(sample_id),
             self._read_draft_optical_flow_payload(sample_id),
-            self._read_draft_structural_orientation_payload(sample_id),
+            None,
         )
+
+    def _sample_has_measurable_draft_results(self, sample_id: str) -> bool:
+        if draft_results_are_measurable(
+            self._read_draft_tracking_payload(sample_id),
+            self._read_draft_optical_flow_payload(sample_id),
+            self._read_draft_structural_orientation_payload(sample_id),
+        ):
+            return True
+        freshness = self._video_structural_freshness_for_sample(sample_id)
+        return freshness is not None and freshness.presence == "present"
 
     @staticmethod
     def _roi_key_from_rect(roi: Optional[RectROI]) -> tuple[int, int, int, int] | None:
@@ -2452,10 +2478,149 @@ class MainWindow(QMainWindow):
             if callable(show_placeholder):
                 show_placeholder("Results are outdated — run Metrics again")
 
+    def _sample_nucleus_pending_review(self, sample_id: str | None) -> bool:
+        if not sample_id:
+            return False
+        project_root = self.__dict__.get("_project_root")
+        if not isinstance(project_root, Path):
+            return False
+        try:
+            ann = get_sample_annotation(project_root, sample_id) or {}
+            if str(ann.get("review_status", "")).strip().lower() == "pending":
+                return True
+            nucleus, cutoff = scientific_annotations_from_annotation(ann)
+            return nucleus_requires_alignment_review(nucleus, cutoff)
+        except Exception:
+            return False
+
+    def _video_eligibility_for_sample(self, sample_id: str):
+        path = self._sample_media_path(sample_id)
+        orientation, roi = self._saved_orientation_roi_for_sample(sample_id)
+        ann = (
+            get_sample_annotation(self._project_root, sample_id)
+            if self._project_root is not None
+            else None
+        )
+        cell = cell_region_from_sample_annotation(ann) if ann else None
+        nucleus, cutoff = scientific_annotations_from_annotation(ann)
+        nucleus_xy = None
+        if nucleus is not None and roi is not None:
+            nucleus_xy = nucleus.to_crop_local(roi)
+        timing = None
+        try:
+            timing = self._timing_from_sample_video(sample_id)
+        except Exception:
+            timing = None
+        params = None
+        params_valid = True
+        try:
+            params = self._tracking_params_for_sample(sample_id)
+        except Exception:
+            params_valid = False
+        return evaluate_video_metric_eligibility(
+            has_sample=True,
+            has_data=path is not None,
+            has_crop=roi is not None or cell is not None,
+            has_cell_region=cell is not None,
+            has_cutoff=cutoff is not None,
+            nucleus_xy_px=nucleus_xy,
+            nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+            has_valid_video_timing=bool(
+                timing is not None and timing.is_calibrated_analysis_ready
+            ),
+            crop_width=None if roi is None else int(roi.width),
+            crop_height=None if roi is None else int(roi.height),
+            motion_params=params,
+            motion_params_valid=params_valid,
+        )
+
+    def _video_structural_run_inputs_for_sample(
+        self,
+        sample_id: str,
+        *,
+        path: Path,
+        orientation: OrientationState,
+        roi: RectROI,
+        nucleus_xy_px: tuple[float, float] | None,
+        valid_mask: np.ndarray | None,
+        settings: StructuralOrientationSettings,
+    ) -> VideoStructuralOrientationRunInputs:
+        ann = get_sample_annotation(self._project_root, sample_id) or {}
+        cell = cell_region_from_sample_annotation(ann)
+        _nucleus, cutoff = scientific_annotations_from_annotation(ann)
+        resolved = Path(path).resolve()
+        return VideoStructuralOrientationRunInputs(
+            source_identity=VideoStructuralOrientationSourceIdentity(
+                path=str(resolved),
+                filename=resolved.name,
+            ),
+            orientation=orientation,
+            effective_oriented_crop=roi,
+            nucleus_xy_px=nucleus_xy_px,
+            cell_region=cell,
+            cutoff_boundary=cutoff,
+            valid_mask=valid_mask,
+            settings=settings,
+            algorithm=ALGORITHM_NAME,
+            algorithm_version=ALGORITHM_VERSION,
+        )
+
+    def _video_structural_freshness_for_sample(self, sample_id: str):
+        project_root = self.__dict__.get("_project_root")
+        if not isinstance(project_root, Path):
+            return None
+        try:
+            return self._video_structural_freshness_for_sample_unchecked(
+                sample_id, project_root
+            )
+        except Exception:
+            return None
+
+    def _video_structural_freshness_for_sample_unchecked(
+        self, sample_id: str, project_root: Path
+    ):
+        path = self._sample_media_path(sample_id)
+        orientation, roi = self._saved_orientation_roi_for_sample(sample_id)
+        if path is None or orientation is None or roi is None:
+            return evaluate_video_structural_snapshot_freshness(
+                project_root,
+                sample_id,
+                VideoStructuralOrientationRunInputs(
+                    source_identity=VideoStructuralOrientationSourceIdentity(
+                        path="",
+                        filename="",
+                    ),
+                    orientation=OrientationState(),
+                    effective_oriented_crop=RectROI(0, 0, 1, 1),
+                    nucleus_xy_px=None,
+                    cell_region=None,
+                    cutoff_boundary=None,
+                    valid_mask=None,
+                    settings=StructuralOrientationSettings(),
+                ),
+            )
+        settings = StructuralOrientationSettings()
+        valid_mask = self._saved_scientific_valid_mask_for_sample(sample_id, roi)
+        nucleus_xy_px = self._saved_nucleus_xy_crop_local(sample_id, roi)
+        inputs = self._video_structural_run_inputs_for_sample(
+            sample_id,
+            path=path,
+            orientation=orientation,
+            roi=roi,
+            nucleus_xy_px=nucleus_xy_px,
+            valid_mask=valid_mask,
+            settings=settings,
+        )
+        return evaluate_video_structural_snapshot_freshness(
+            project_root,
+            sample_id,
+            inputs,
+        )
+
     def _compute_metrics_for_sample(self, sample_id: str) -> str:
         """Dispatch Run Metrics by media capability.
 
-        VIDEO: Template Tracking + Optical Flow (+ Toward Nucleus when nucleus).
+        VIDEO: eligible motion and/or structural orientation, independently.
         IMAGE: structural F-actin Orientation only.
 
         Returns one of: 'unavailable', 'running', 'error', 'analyzed'.
@@ -2475,29 +2640,32 @@ class MainWindow(QMainWindow):
         previous_timing = self.__dict__.get("_timing")
         params = None
         of_settings = None
+        video_eligibility = None
         if media_type is SampleMediaType.VIDEO:
-            cal = self._scientific_calibration_for_sample(sample_id)
-            video_timing = cal.to_timing_metadata(
-                observed_video_fps=probe_video_playback_fps(path),
-                confirmed=True,
-            )
-            if not video_timing.is_calibrated_analysis_ready:
+            video_eligibility = self._video_eligibility_for_sample(sample_id)
+            if not video_eligibility.any_eligible:
                 return "unavailable"
-            self.__dict__["_timing"] = video_timing
-            try:
-                params = self._tracking_params_for_sample(sample_id)
-                of_settings = self._optical_flow_settings_for_sample(sample_id)
-            except ValueError:
-                self.__dict__["_timing"] = previous_timing
-                self._metric_error_by_sample[sample_id] = True
-                return "error"
-            crop_w, crop_h = int(roi.width), int(roi.height)
-            min_dim = params.template_patch_size_px + (2 * params.search_radius_px) + 2
-            if min(crop_w, crop_h) < min_dim:
-                if sample_id != self._current_sample_id:
-                    self.__dict__["_timing"] = previous_timing
-                self._metric_error_by_sample[sample_id] = True
-                return "error"
+            if video_eligibility.motion_eligible:
+                cal = self._scientific_calibration_for_sample(sample_id)
+                video_timing = cal.to_timing_metadata(
+                    observed_video_fps=probe_video_playback_fps(path),
+                    confirmed=True,
+                )
+                if not video_timing.is_calibrated_analysis_ready:
+                    if not video_eligibility.structural_eligible:
+                        return "unavailable"
+                else:
+                    self.__dict__["_timing"] = video_timing
+                    try:
+                        params = self._tracking_params_for_sample(sample_id)
+                        of_settings = self._optical_flow_settings_for_sample(sample_id)
+                    except ValueError:
+                        if not video_eligibility.structural_eligible:
+                            self.__dict__["_timing"] = previous_timing
+                            self._metric_error_by_sample[sample_id] = True
+                            return "error"
+                        params = None
+                        of_settings = None
         else:
             # IMAGE: orientation only. Do not read or apply temporal settings.
             if sample_id == self._current_sample_id:
@@ -2505,15 +2673,28 @@ class MainWindow(QMainWindow):
             params = MotionIndexParams()
             of_settings = OpticalFlowSettings()
 
+        run_motion = media_type is SampleMediaType.IMAGE or (
+            video_eligibility is not None
+            and video_eligibility.motion_eligible
+            and params is not None
+            and of_settings is not None
+        )
+        run_structural = (
+            media_type is SampleMediaType.VIDEO
+            and video_eligibility is not None
+            and video_eligibility.structural_eligible
+        )
+
         self._metrics_inflight.add(sample_id)
         self._update_metric_freshness_label()
         QApplication.processEvents()
-        self._tracking_results_by_sample.pop(sample_id, None)
-        self._optical_flow_results_by_sample.pop(sample_id, None)
-        self._clear_of_flow_cache(sample_id)
-        if sample_id == self.__dict__.get("_current_sample_id"):
-            self.__dict__["_metric_analysis_session"] = None
-            self.__dict__["_metric_analysis_orientation"] = None
+        if run_motion:
+            self._tracking_results_by_sample.pop(sample_id, None)
+            self._optical_flow_results_by_sample.pop(sample_id, None)
+            self._clear_of_flow_cache(sample_id)
+            if sample_id == self.__dict__.get("_current_sample_id"):
+                self.__dict__["_metric_analysis_session"] = None
+                self.__dict__["_metric_analysis_orientation"] = None
         # Video runs must not leave a stale orientation draft implying video orientation.
         if media_type is SampleMediaType.VIDEO:
             self._invalidate_structural_orientation_for_sample(sample_id)
@@ -2534,6 +2715,9 @@ class MainWindow(QMainWindow):
 
         had_error = False
         ok_any = False
+        motion_failed = False
+        structural_failed = False
+        run_id = uuid.uuid4().hex
         try:
             valid_mask = self._saved_scientific_valid_mask_for_sample(sample_id, roi)
             nucleus_xy_px = self._saved_nucleus_xy_crop_local(sample_id, roi)
@@ -2543,57 +2727,95 @@ class MainWindow(QMainWindow):
                 _nucleus, cutoff = scientific_annotations_from_annotation(ann)
                 if cutoff is not None:
                     cutoff_y_crop = cutoff.to_crop_local(roi)
-            assert params is not None and of_settings is not None
-            compute = dispatch_metrics_compute(
-                media_type=media_type,
-                path=path,
-                orientation=orientation,
-                roi=roi,
-                params=params,
-                of_settings=of_settings,
-                valid_mask=valid_mask,
-                nucleus_xy_px=nucleus_xy_px,
-                sample_id=sample_id,
-                cutoff_y_crop_px=cutoff_y_crop,
-                timing=self.__dict__.get("_timing") if media_type is SampleMediaType.VIDEO else None,
-            )
-            if compute.timing is not None and sample_id == self._current_sample_id:
-                self.__dict__["_timing"] = compute.timing
-            if compute.tracking is not None:
-                self._commit_tracking_result_for_sid(
-                    sample_id, compute.tracking, params
+            if run_motion:
+                compute = dispatch_metrics_compute(
+                    media_type=media_type,
+                    path=path,
+                    orientation=orientation,
+                    roi=roi,
+                    params=params,
+                    of_settings=of_settings,
+                    valid_mask=valid_mask,
+                    nucleus_xy_px=nucleus_xy_px,
+                    sample_id=sample_id,
+                    cutoff_y_crop_px=cutoff_y_crop,
+                    timing=self.__dict__.get("_timing") if media_type is SampleMediaType.VIDEO else None,
                 )
-            if compute.optical_flow is not None:
-                compute.optical_flow.analysis_run_id = compute.analysis_run_id
-                self._commit_optical_flow_result_for_sid(
-                    sample_id, compute.optical_flow
-                )
-            if compute.orientation is not None:
-                compute.orientation.analysis_run_id = compute.analysis_run_id
-                self._save_draft_structural_orientation_result(
+                if compute.timing is not None and sample_id == self._current_sample_id:
+                    self.__dict__["_timing"] = compute.timing
+                if compute.tracking is not None:
+                    self._commit_tracking_result_for_sid(
+                        sample_id, compute.tracking, params
+                    )
+                if compute.optical_flow is not None:
+                    compute.optical_flow.analysis_run_id = compute.analysis_run_id
+                    self._commit_optical_flow_result_for_sid(
+                        sample_id, compute.optical_flow
+                    )
+                if compute.orientation is not None:
+                    compute.orientation.analysis_run_id = compute.analysis_run_id
+                    self._save_draft_structural_orientation_result(
+                        sample_id,
+                        compute.orientation,
+                    )
+                had_error = compute.had_error
+                ok_any = compute.ok_any
+                if compute.status == "unavailable":
+                    had_error = True
+                    ok_any = False
+                if media_type is SampleMediaType.VIDEO and not compute.ok_any:
+                    motion_failed = True
+            if run_structural:
+                settings = StructuralOrientationSettings()
+                run_inputs = self._video_structural_run_inputs_for_sample(
                     sample_id,
-                    compute.orientation,
+                    path=path,
+                    orientation=orientation,
+                    roi=roi,
+                    nucleus_xy_px=nucleus_xy_px,
+                    valid_mask=valid_mask,
+                    settings=settings,
                 )
-            had_error = compute.had_error
-            ok_any = compute.ok_any
-            if compute.status == "unavailable":
-                had_error = True
-                ok_any = False
+                structural = compute_and_persist_video_structural_orientation(
+                    root=self._project_root,
+                    path=path,
+                    orientation=orientation,
+                    roi=roi,
+                    sample_id=sample_id,
+                    run_id=run_id,
+                    run_inputs=run_inputs,
+                    nucleus_xy_px=nucleus_xy_px,
+                    valid_mask=valid_mask,
+                    settings=settings,
+                )
+                if structural.scientifically_valid_frame_count > 0:
+                    ok_any = True
+                else:
+                    had_error = True
+                    structural_failed = True
         except Exception:
             had_error = True
+            if run_structural:
+                structural_failed = True
+            if run_motion and media_type is SampleMediaType.VIDEO and not ok_any:
+                motion_failed = True
         finally:
             self._metrics_inflight.discard(sample_id)
             if sample_id != self._current_sample_id:
                 self.__dict__["_timing"] = previous_timing
 
-        self._metric_error_by_sample[sample_id] = had_error and not ok_any
+        partial_failure = bool(
+            (run_motion and run_structural and (motion_failed or structural_failed))
+            or structural_failed
+        )
+        self._metric_error_by_sample[sample_id] = (had_error and not ok_any) or partial_failure
         if sample_id == self._current_sample_id:
             self.update_tracking_result_panel(sample_id)
             if bool(self.__dict__.get("_metric_analysis_view_active")):
                 self._display_metric_analysis_view_for_current_sample()
         self._update_metric_freshness_label()
         self._refresh_analysis_if_visible()
-        if had_error and not ok_any:
+        if (had_error and not ok_any) or partial_failure:
             return "error"
         return "analyzed"
 
@@ -2621,7 +2843,7 @@ class MainWindow(QMainWindow):
             else:
                 message = (
                     "Run Metrics requires a Sample with valid Data, a cell boundary, "
-                    "a Measurement Cutoff, and valid video timing."
+                    "and a Measurement Cutoff, plus valid video timing or a confirmed nucleus."
                 )
             if show_dialog_on_block:
                 gui_dialogs.warning(self, "Run Metrics", message)
@@ -2648,10 +2870,13 @@ class MainWindow(QMainWindow):
                     return "unavailable"
                 media = self._sample_media_type_for_id(sid)
                 caps = capabilities_for(media)
-                if caps.requires_video_timing and self._timing_from_sample_video(sid) is None:
-                    return "unavailable"
-                if caps.requires_nucleus_for_run and nucleus is None:
-                    return "unavailable"
+                if media is SampleMediaType.VIDEO:
+                    eligibility = self._video_eligibility_for_sample(sid)
+                    if not eligibility.any_eligible:
+                        return "unavailable"
+                else:
+                    if caps.requires_nucleus_for_run and nucleus is None:
+                        return "unavailable"
         return self._compute_metrics_for_sample(sid)
 
     def _sample_display_label_for_id(
@@ -2780,6 +3005,22 @@ class MainWindow(QMainWindow):
         of_payload = self._read_draft_optical_flow_payload(sid)
         orientation = self._read_draft_structural_orientation_payload(sid)
         media = self._sample_media_type_for_id(sid)
+        video_structural_present = False
+        video_structural_ok = False
+        video_structural_stale = False
+        if media is SampleMediaType.VIDEO:
+            freshness = self._video_structural_freshness_for_sample(sid)
+            if freshness is not None and freshness.presence == "present":
+                video_structural_present = True
+                snapshot = freshness.snapshot
+                video_structural_ok = bool(
+                    snapshot is not None
+                    and snapshot.result.scientifically_valid_frame_count > 0
+                )
+                video_structural_stale = freshness.freshness != "current"
+            elif freshness is not None and freshness.presence == "corrupt":
+                video_structural_present = True
+                video_structural_ok = False
         return classify_metric_state(
             sample_id=sid,
             has_valid_data_and_roi=bool(self._sample_has_valid_data_and_roi(sid)),
@@ -2790,12 +3031,16 @@ class MainWindow(QMainWindow):
                 self.__dict__.get("_tracking_result_stale_by_sample") or {},
                 self.__dict__.get("_optical_flow_stale_by_sample") or {},
                 sid,
-            ),
+            )
+            and (track is not None or of_payload is not None),
             error_flag=bool(
                 (self.__dict__.get("_metric_error_by_sample") or {}).get(sid)
             ),
             orientation=orientation,
             media_is_image=media is SampleMediaType.IMAGE,
+            video_structural_present=video_structural_present,
+            video_structural_ok=video_structural_ok,
+            video_structural_stale=video_structural_stale,
         )
 
     def _last_analyzed_at_for_sample(self, sid: str) -> Optional[datetime]:
@@ -2862,6 +3107,15 @@ class MainWindow(QMainWindow):
         stale_track = self.__dict__.get("_tracking_result_stale_by_sample") or {}
         stale_of = self.__dict__.get("_optical_flow_stale_by_sample") or {}
         inflight = self.__dict__.get("_metrics_inflight") or set()
+        metrics_stale = sample_is_stale(stale_track, stale_of, sid)
+        if sid and media_type is SampleMediaType.VIDEO:
+            freshness = self._video_structural_freshness_for_sample(sid)
+            if (
+                freshness is not None
+                and freshness.presence == "present"
+                and freshness.freshness != "current"
+            ):
+                metrics_stale = True
         return snapshot_from_live_inputs(
             WorkbenchLiveInputs(
                 sample_id=sid,
@@ -2872,12 +3126,13 @@ class MainWindow(QMainWindow):
                 has_cutoff=self.__dict__.get("_cutoff_boundary") is not None,
                 timing_ready=timing_ready,
                 metrics_present=metrics_present,
-                metrics_stale=sample_is_stale(stale_track, stale_of, sid),
+                metrics_stale=metrics_stale,
                 metrics_running=bool(sid) and sid in inflight,
                 nucleus_alignment_needs_review=nucleus_requires_alignment_review(
                     self.__dict__.get("_nucleus_reference"),
                     self.__dict__.get("_cutoff_boundary"),
                 ),
+                nucleus_pending_review=self._sample_nucleus_pending_review(sid),
                 media_type=media_type,
             )
         )
@@ -2913,7 +3168,7 @@ class MainWindow(QMainWindow):
                 (
                     "Compute F-actin Orientation for this Sample."
                     if snap.capabilities.is_image
-                    else "Compute Template Tracking and Optical Flow for this Sample."
+                    else "Compute eligible motion and structural metrics for this Sample."
                 )
                 if reason is None
                 else reason
@@ -5829,7 +6084,9 @@ class MainWindow(QMainWindow):
         if changed and sid:
             media = self._sample_media_type_for_id(sid)
             effects = invalidation_for_scientific_edit(
-                had_measurable_results=self._sample_has_measurable_draft_results(sid),
+                had_measurable_results=self._sample_has_measurable_motion_draft_results(
+                    sid
+                ),
                 geometry_changed=False,
                 motion_calibration_changed=True,
                 media_is_image=media is SampleMediaType.IMAGE,

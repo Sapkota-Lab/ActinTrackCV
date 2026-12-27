@@ -38,6 +38,7 @@ from actintrack_app.schema_compat import (
     draft_optical_flow_path,
     draft_structural_orientation_path,
     draft_tracking_path,
+    draft_video_structural_orientation_path,
 )
 from actintrack_app.utils import (
     METADATA_DIR,
@@ -238,6 +239,9 @@ def sample_has_derived_state(root: Path, sample_id: str) -> bool:
     orientation_draft = draft_structural_orientation_path(root, sample_id)
     if orientation_draft.is_file():
         return True
+    video_orientation_draft = draft_video_structural_orientation_path(root, sample_id)
+    if video_orientation_draft.is_file():
+        return True
     row = _row_by_sample_id(root, sample_id)
     if not row:
         return False
@@ -281,6 +285,10 @@ def clear_sample_derived_state(root: Path, sample_id: str) -> None:
     orientation_draft = draft_structural_orientation_path(root, sample_id)
     if orientation_draft.is_file():
         orientation_draft.unlink(missing_ok=True)
+
+    video_orientation_draft = draft_video_structural_orientation_path(root, sample_id)
+    if video_orientation_draft.is_file():
+        video_orientation_draft.unlink(missing_ok=True)
 
     for path in collect_processed_artifacts_for_sample(root, row):
         if path.is_file():

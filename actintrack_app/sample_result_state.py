@@ -112,6 +112,9 @@ def classify_metric_state(
     error_flag: bool,
     orientation: Mapping[str, Any] | None = None,
     media_is_image: bool = False,
+    video_structural_present: bool = False,
+    video_structural_ok: bool = False,
+    video_structural_stale: bool = False,
 ) -> MetricState:
     """Classify Workbench metric status without touching science."""
     if not sample_id:
@@ -132,8 +135,16 @@ def classify_metric_state(
         if stale:
             return "stale"
         return "analyzed"
-    if not track_present and not of_present:
+    if not track_present and not of_present and not video_structural_present:
+        if error_flag:
+            return "error"
         return "not_analyzed"
+    if not track_present and not of_present:
+        if error_flag or not video_structural_ok:
+            return "error"
+        if video_structural_stale or stale:
+            return "stale"
+        return "analyzed"
     track_ok = track_present and int(
         track.get("num_tracks_with_valid_steps", 0) or 0
     ) > 0
@@ -141,9 +152,11 @@ def classify_metric_state(
     error = bool(error_flag) or (track_present and not track_ok) or (
         of_present and not of_ok
     )
+    if video_structural_present and not video_structural_ok:
+        error = True
     if error:
         return "error"
-    if stale:
+    if stale or (video_structural_present and video_structural_stale):
         return "stale"
     if track_ok and of_ok:
         return "analyzed"
