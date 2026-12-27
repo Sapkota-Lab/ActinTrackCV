@@ -374,8 +374,8 @@ class SampleResultsSpacingTests(unittest.TestCase):
                 primary = value_labels[0]
                 secondary = value_labels[1]
                 values_layout = primary.parentWidget().layout()
-                self.assertIsNotNone(values_layout)
-                self.assertEqual(values_layout.spacing(), SAMPLE_RESULTS_PAIR_SPACING)
+                if values_layout is not None:
+                    self.assertEqual(values_layout.spacing(), SAMPLE_RESULTS_PAIR_SPACING)
                 primary_bottom = primary.mapTo(host, QPoint(0, primary.height())).y()
                 secondary_top = secondary.mapTo(host, QPoint(0, 0)).y()
                 pair_gap = secondary_top - primary_bottom
@@ -388,7 +388,7 @@ class SampleResultsSpacingTests(unittest.TestCase):
                     f"inspector={win._inspector_host.width()}"
                 )
                 self.assertGreaterEqual(pair_gap, 0, detail)
-                self.assertLessEqual(pair_gap, values_layout.spacing() + 1, detail)
+                self.assertLessEqual(pair_gap, SAMPLE_RESULTS_PAIR_SPACING + 1, detail)
                 self.assertGreaterEqual(
                     primary.height(),
                     primary.heightForWidth(primary.width()),

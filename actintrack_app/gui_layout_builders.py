@@ -338,42 +338,82 @@ def _clear_layout(layout: QVBoxLayout) -> None:
             _clear_layout(child)  # type: ignore[arg-type]
 
 
-class _SampleResultsPairedValueLabel(QLabel):
-    """Paired measurement value that keeps its wrapped height.
+def _sample_results_value_height(label: QLabel, width: int) -> int:
+    if width <= 0:
+        return max(label.fontMetrics().height(), label.sizeHint().height())
+    return max(label.fontMetrics().height(), label.heightForWidth(width))
 
-    A narrowed column can make height-for-width taller than the unwrapped
-    size hint. The label must take that height so the px/frame and µm/s
-    lines stay stacked instead of leaving a gap.
-    """
+
+class _SampleResultsPairedValueLabel(QLabel):
+    """Right-aligned measurement value used in a stacked px/frame and µm/s pair."""
 
     def __init__(self, text: str) -> None:
         super().__init__(text)
         self.setWordWrap(True)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-        policy = QSizePolicy(
+        self.setSizePolicy(
             QSizePolicy.Policy.Preferred,
-            QSizePolicy.Policy.Minimum,
+            QSizePolicy.Policy.Fixed,
         )
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
         apply_sample_results_value_style(self)
+
+
+class _SampleResultsValueStack(QWidget):
+    """Stack paired measurement values with no gap between the two lines.
+
+    Qt's vertical layout can place the second Windows label a couple of
+    pixels above the first label's wrapped height. Positioning the pair
+    from each label's height-for-width keeps the lines adjacent.
+    """
+
+    def __init__(self, primary_text: str, secondary_text: str) -> None:
+        super().__init__()
+        self.primary = _SampleResultsPairedValueLabel(primary_text)
+        self.secondary = _SampleResultsPairedValueLabel(secondary_text)
+        self.primary.setParent(self)
+        self.secondary.setParent(self)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+
+    def sizeHint(self):
+        width = max(self.primary.sizeHint().width(), self.secondary.sizeHint().width())
+        height = (
+            _sample_results_value_height(self.primary, width)
+            + SAMPLE_RESULTS_PAIR_SPACING
+            + _sample_results_value_height(self.secondary, width)
+        )
+        hint = super().sizeHint()
+        hint.setWidth(width)
+        hint.setHeight(height)
+        return hint
+
+    def minimumSizeHint(self):
+        hint = self.sizeHint()
+        hint.setWidth(
+            max(self.primary.minimumSizeHint().width(), self.secondary.minimumSizeHint().width())
+        )
+        return hint
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._sync_wrapped_height()
+        self._place_values()
 
-    def _sync_wrapped_height(self) -> None:
-        if self.width() <= 0:
+    def _place_values(self) -> None:
+        width = self.width()
+        if width <= 0:
             return
-        needed = max(self.fontMetrics().height(), self.heightForWidth(self.width()))
-        if self.minimumHeight() == needed:
-            return
-        self.setMinimumHeight(needed)
-        self.updateGeometry()
-        parent = self.parentWidget()
-        if parent is not None and parent.layout() is not None:
-            parent.layout().invalidate()
-            parent.layout().activate()
+        primary_height = _sample_results_value_height(self.primary, width)
+        secondary_height = _sample_results_value_height(self.secondary, width)
+        self.primary.setGeometry(0, 0, width, primary_height)
+        secondary_top = primary_height + SAMPLE_RESULTS_PAIR_SPACING
+        self.secondary.setGeometry(0, secondary_top, width, secondary_height)
+        stacked = secondary_top + secondary_height
+        if self.minimumHeight() != stacked:
+            self.setMinimumHeight(stacked)
+        if self.maximumHeight() != stacked:
+            self.setMaximumHeight(stacked)
 
 
 def populate_sample_results_rows(
@@ -415,13 +455,14 @@ def populate_sample_results_rows(
             QSizePolicy.Policy.Maximum,
         )
         apply_sample_results_label_style(label)
-        values = QWidget()
-        values_layout = QVBoxLayout(values)
-        values_layout.setContentsMargins(0, 0, 0, 0)
-        values_layout.setSpacing(SAMPLE_RESULTS_PAIR_SPACING)
         if row.secondary:
-            primary = _SampleResultsPairedValueLabel(row.primary)
+            values = _SampleResultsValueStack(row.primary, row.secondary)
+            primary = values.primary
         else:
+            values = QWidget()
+            values_layout = QVBoxLayout(values)
+            values_layout.setContentsMargins(0, 0, 0, 0)
+            values_layout.setSpacing(SAMPLE_RESULTS_PAIR_SPACING)
             primary = QLabel(row.primary)
             primary.setWordWrap(True)
             primary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
@@ -430,10 +471,7 @@ def populate_sample_results_rows(
                 QSizePolicy.Policy.Maximum,
             )
             apply_sample_results_value_style(primary)
-        values_layout.addWidget(primary)
-        if row.secondary:
-            secondary = _SampleResultsPairedValueLabel(row.secondary)
-            values_layout.addWidget(secondary)
+            values_layout.addWidget(primary)
         line.addWidget(label, stretch=1)
         line.addWidget(values, stretch=0)
         host_layout.addLayout(line)
