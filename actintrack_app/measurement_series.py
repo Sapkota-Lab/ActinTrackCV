@@ -113,6 +113,183 @@ def aggregate_orientation_median_deg(angles: Sequence[float]) -> Optional[float]
     return float(np.median(values))
 
 
+def _finite_measurement(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(number):
+        return None
+    return number
+
+
+def _row_source_frame_index(row: dict[str, Any]) -> Optional[int]:
+    try:
+        return int(row.get("frame_index"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _source_frame_in_range(
+    frame_index: int,
+    *,
+    start_frame_index: int | None,
+    end_frame_index: int | None,
+) -> bool:
+    if start_frame_index is not None and frame_index < int(start_frame_index):
+        return False
+    if end_frame_index is not None and frame_index > int(end_frame_index):
+        return False
+    return True
+
+
+def _cleared_video_orientation_series(
+    series: MetricMeasurementSeries,
+    *,
+    reason: str,
+) -> MetricMeasurementSeries:
+    frame_series = series.frame_summary_series
+    cleared_frames = None
+    if frame_series is not None:
+        cleared_frames = MetricMeasurementSeries(
+            metric_id=frame_series.metric_id,
+            sample_id=frame_series.sample_id,
+            sample_label=frame_series.sample_label,
+            condition_group=frame_series.condition_group,
+            analysis_run_id=frame_series.analysis_run_id,
+            summary_value=None,
+            summary_unit=frame_series.summary_unit,
+            row_kind=frame_series.row_kind,
+            columns=frame_series.columns,
+            rows=[],
+            notes=frame_series.notes,
+            available=False,
+            unavailable_reason=reason,
+            source_frame_index_basis=frame_series.source_frame_index_basis,
+        )
+    return MetricMeasurementSeries(
+        metric_id=series.metric_id,
+        sample_id=series.sample_id,
+        sample_label=series.sample_label,
+        condition_group=series.condition_group,
+        analysis_run_id=series.analysis_run_id,
+        summary_value=None,
+        summary_unit=series.summary_unit,
+        row_kind=series.row_kind,
+        columns=series.columns,
+        rows=[],
+        notes=series.notes,
+        available=False,
+        unavailable_reason=reason,
+        frame_summary_series=cleared_frames,
+        source_frame_index_basis=series.source_frame_index_basis,
+    )
+
+
+def filter_video_orientation_series(
+    series: MetricMeasurementSeries,
+    *,
+    start_frame_index: int | None = None,
+    end_frame_index: int | None = None,
+) -> MetricMeasurementSeries:
+    """Filter video orientation rows and recompute both medians.
+
+    Stale or unavailable series never expose raw rows. Invalid frame reasons
+    stay on the frame-summary rows, but invalid values do not enter medians.
+    An empty valid selection has no summary value.
+    """
+    if series.metric_id is not MetricId.VIDEO_ORIENTATION:
+        return series
+    if not series.available:
+        return _cleared_video_orientation_series(
+            series,
+            reason=series.unavailable_reason
+            or "No persisted video structural orientation result",
+        )
+
+    local_rows: list[dict[str, Any]] = []
+    pooled_angles: list[float] = []
+    for row in series.rows:
+        frame_index = _row_source_frame_index(row)
+        if frame_index is None or not _source_frame_in_range(
+            frame_index,
+            start_frame_index=start_frame_index,
+            end_frame_index=end_frame_index,
+        ):
+            continue
+        angle = _finite_measurement(row.get("angle_deg"))
+        if angle is None:
+            continue
+        local_rows.append(row)
+        pooled_angles.append(angle)
+    pooled = aggregate_orientation_median_deg(pooled_angles)
+
+    filtered_frames = None
+    frame_series = series.frame_summary_series
+    if frame_series is not None:
+        frame_rows: list[dict[str, Any]] = []
+        valid_medians: list[float] = []
+        for row in frame_series.rows:
+            frame_index = _row_source_frame_index(row)
+            if frame_index is None or not _source_frame_in_range(
+                frame_index,
+                start_frame_index=start_frame_index,
+                end_frame_index=end_frame_index,
+            ):
+                continue
+            frame_rows.append(row)
+            if not bool(row.get("scientifically_valid")):
+                continue
+            median = _finite_measurement(row.get("median_angle_deg"))
+            if median is not None:
+                valid_medians.append(median)
+        equal_frame = aggregate_orientation_median_deg(valid_medians)
+        frame_available = equal_frame is not None
+        filtered_frames = MetricMeasurementSeries(
+            metric_id=frame_series.metric_id,
+            sample_id=frame_series.sample_id,
+            sample_label=frame_series.sample_label,
+            condition_group=frame_series.condition_group,
+            analysis_run_id=frame_series.analysis_run_id,
+            summary_value=equal_frame,
+            summary_unit=frame_series.summary_unit,
+            row_kind=frame_series.row_kind,
+            columns=frame_series.columns,
+            rows=frame_rows,
+            notes=frame_series.notes,
+            available=frame_available or bool(frame_rows),
+            unavailable_reason=(
+                ""
+                if frame_rows
+                else "No frame summaries in the selected source-frame range."
+            ),
+            source_frame_index_basis=frame_series.source_frame_index_basis,
+        )
+
+    available = pooled is not None
+    return MetricMeasurementSeries(
+        metric_id=series.metric_id,
+        sample_id=series.sample_id,
+        sample_label=series.sample_label,
+        condition_group=series.condition_group,
+        analysis_run_id=series.analysis_run_id,
+        summary_value=pooled,
+        summary_unit=series.summary_unit,
+        row_kind=series.row_kind,
+        columns=series.columns,
+        rows=local_rows,
+        notes=series.notes,
+        available=available,
+        unavailable_reason=(
+            ""
+            if available
+            else "No scientifically valid video orientation values in the selected source-frame range."
+        ),
+        frame_summary_series=filtered_frames,
+        source_frame_index_basis=series.source_frame_index_basis,
+    )
+
+
 def load_general_movement_series(
     root: Path,
     sample_id: str,
@@ -421,7 +598,6 @@ def load_video_orientation_series(
     from actintrack_app.metadata import get_sample_annotation
     from actintrack_app.video_structural_orientation_display import (
         SOURCE_FRAME_INDEX_BASIS,
-        filter_by_source_frame_range,
         load_video_structural_summary_for_sample,
         verified_acquisition_interval_s,
     )
@@ -431,16 +607,9 @@ def load_video_orientation_series(
     )
     annotation = get_sample_annotation(root, sample_id)
     interval = verified_acquisition_interval_s(annotation)
-    local_values = filter_by_source_frame_range(
-        summary.local_values,
-        start_frame_index=start_frame_index,
-        end_frame_index=end_frame_index,
-    )
-    frame_summaries = filter_by_source_frame_range(
-        summary.frame_summaries,
-        start_frame_index=start_frame_index,
-        end_frame_index=end_frame_index,
-    )
+    expose_rows = bool(summary.is_current and summary.has_valid_result)
+    local_values = summary.local_values if expose_rows else ()
+    frame_summaries = summary.frame_summaries if expose_rows else ()
     local_columns = [
         MeasurementColumn("sample_id", "Sample ID", sort_kind="text"),
         MeasurementColumn("run_id", "Run ID", sort_kind="text"),
@@ -554,7 +723,7 @@ def load_video_orientation_series(
         source_frame_index_basis=SOURCE_FRAME_INDEX_BASIS,
     )
     available = bool(local_rows) and summary.has_valid_result
-    return MetricMeasurementSeries(
+    series = MetricMeasurementSeries(
         metric_id=MetricId.VIDEO_ORIENTATION,
         sample_id=sample_id,
         sample_label=sample_label,
@@ -574,6 +743,13 @@ def load_video_orientation_series(
         ),
         frame_summary_series=frame_series,
         source_frame_index_basis=SOURCE_FRAME_INDEX_BASIS,
+    )
+    if start_frame_index is None and end_frame_index is None:
+        return series
+    return filter_video_orientation_series(
+        series,
+        start_frame_index=start_frame_index,
+        end_frame_index=end_frame_index,
     )
 
 

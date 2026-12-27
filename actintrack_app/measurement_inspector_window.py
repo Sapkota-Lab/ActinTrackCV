@@ -27,7 +27,11 @@ from actintrack_app.measurement_export import (
     suggested_measurements_csv_name,
     write_measurements_csv,
 )
-from actintrack_app.measurement_series import MeasurementColumn, MetricMeasurementSeries
+from actintrack_app.measurement_series import (
+    MeasurementColumn,
+    MetricMeasurementSeries,
+    filter_video_orientation_series,
+)
 from actintrack_app.media_capabilities import MetricId
 from actintrack_app.metric_analysis_ui import ORIENTATION_LEGEND_TEXT
 
@@ -115,15 +119,11 @@ class MeasurementInspectorWindow(QMainWindow):
         apply_body_label_style(header)
         layout.addWidget(header)
 
-        summary_bits = [
-            f"Displayed result: "
-            f"{'—' if series.summary_value is None else f'{series.summary_value:.6g} {series.summary_unit}'}",
-            f"Contributing measurements: {series.measurement_count}",
-        ]
-        summary = QLabel("\n".join(summary_bits))
-        summary.setWordWrap(True)
-        apply_body_label_style(summary)
-        layout.addWidget(summary)
+        self._summary_label = QLabel()
+        self._summary_label.setWordWrap(True)
+        apply_body_label_style(self._summary_label)
+        layout.addWidget(self._summary_label)
+        self._refresh_summary(series)
 
         if series.metric_id in {MetricId.ORIENTATION, MetricId.VIDEO_ORIENTATION}:
             legend = QLabel(ORIENTATION_LEGEND_TEXT)
@@ -218,6 +218,37 @@ class MeasurementInspectorWindow(QMainWindow):
     def metric_id(self) -> MetricId:
         return self._series.metric_id
 
+    def _refresh_summary(self, series: MetricMeasurementSeries) -> None:
+        displayed = (
+            "—"
+            if series.summary_value is None
+            else f"{series.summary_value:.6g} {series.summary_unit}"
+        )
+        bits = [
+            f"Displayed result: {displayed}",
+            f"Contributing measurements: {series.measurement_count}",
+        ]
+        frame_series = series.frame_summary_series
+        if series.metric_id is MetricId.VIDEO_ORIENTATION and frame_series is not None:
+            equal_frame = (
+                "—"
+                if frame_series.summary_value is None
+                else f"{frame_series.summary_value:.6g} {frame_series.summary_unit}"
+            )
+            valid_frames = sum(
+                1
+                for row in frame_series.rows
+                if bool(row.get("scientifically_valid"))
+                and row.get("median_angle_deg") is not None
+            )
+            bits.extend(
+                [
+                    f"Equal-frame median: {equal_frame}",
+                    f"Scientifically valid frames: {valid_frames}",
+                ]
+            )
+        self._summary_label.setText("\n".join(bits))
+
     def _fill_table(self, series: MetricMeasurementSeries) -> None:
         table = self._table
         table.setSortingEnabled(False)
@@ -241,55 +272,15 @@ class MeasurementInspectorWindow(QMainWindow):
         end = int(self._filter_end.value())
         if end < start:
             start, end = end, start
-        rows = [
-            row
-            for row in self._series.rows
-            if start <= int(row.get("frame_index", -1)) <= end
-        ]
-        frame_series = self._series.frame_summary_series
-        filtered_frames = None
-        if frame_series is not None:
-            frame_rows = [
-                row
-                for row in frame_series.rows
-                if start <= int(row.get("frame_index", -1)) <= end
-            ]
-            filtered_frames = MetricMeasurementSeries(
-                metric_id=frame_series.metric_id,
-                sample_id=frame_series.sample_id,
-                sample_label=frame_series.sample_label,
-                condition_group=frame_series.condition_group,
-                analysis_run_id=frame_series.analysis_run_id,
-                summary_value=frame_series.summary_value,
-                summary_unit=frame_series.summary_unit,
-                row_kind=frame_series.row_kind,
-                columns=frame_series.columns,
-                rows=frame_rows,
-                notes=frame_series.notes,
-                available=bool(frame_rows),
-                unavailable_reason=frame_series.unavailable_reason,
-                source_frame_index_basis=frame_series.source_frame_index_basis,
-            )
-        return MetricMeasurementSeries(
-            metric_id=self._series.metric_id,
-            sample_id=self._series.sample_id,
-            sample_label=self._series.sample_label,
-            condition_group=self._series.condition_group,
-            analysis_run_id=self._series.analysis_run_id,
-            summary_value=self._series.summary_value,
-            summary_unit=self._series.summary_unit,
-            row_kind=self._series.row_kind,
-            columns=self._series.columns,
-            rows=rows,
-            notes=self._series.notes,
-            available=bool(rows),
-            unavailable_reason=self._series.unavailable_reason,
-            frame_summary_series=filtered_frames,
-            source_frame_index_basis=self._series.source_frame_index_basis,
+        return filter_video_orientation_series(
+            self._series,
+            start_frame_index=start,
+            end_frame_index=end,
         )
 
     def _apply_frame_range(self) -> None:
         filtered = self._filtered_video_series()
+        self._refresh_summary(filtered)
         self._fill_table(filtered)
 
     def copy_all_measurements(self) -> str:
