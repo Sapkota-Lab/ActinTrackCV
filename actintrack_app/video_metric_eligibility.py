@@ -104,30 +104,6 @@ def evaluate_video_metric_eligibility(
     )
 
 
-def image_orientation_block_reason(
-    *,
-    has_sample: bool,
-    has_data: bool,
-    has_crop: bool,
-    has_cell_region: bool,
-    has_cutoff: bool,
-    has_nucleus: bool,
-) -> str | None:
-    """Existing IMAGE Run Metrics gates. Timing is not required."""
-    shared = _shared_geometry_block_reason(
-        has_sample=has_sample,
-        has_data=has_data,
-        has_crop=has_crop,
-        has_cell_region=has_cell_region,
-        has_cutoff=has_cutoff,
-    )
-    if shared is not None:
-        return shared
-    if not has_nucleus:
-        return REASON_NUCLEUS
-    return None
-
-
 def _shared_geometry_block_reason(
     *,
     has_sample: bool,

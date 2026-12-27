@@ -10,7 +10,10 @@ import cv2
 import numpy as np
 
 from actintrack_app.orientation import OrientationState, RectROI
-from actintrack_app.preview_workflow import DECODE_STATUS_TRUNCATED
+from actintrack_app.preview_workflow import (
+    DECODE_STATUS_OPEN_FAILED,
+    DECODE_STATUS_TRUNCATED,
+)
 from actintrack_app.schema_compat import (
     draft_optical_flow_path,
     draft_structural_orientation_path,
@@ -28,6 +31,7 @@ from actintrack_app.structural_orientation import (
     StructuralOrientationSettings,
 )
 from actintrack_app.video_structural_orientation import (
+    VideoStructuralOrientationResult,
     compute_video_structural_orientation,
 )
 from actintrack_app.video_structural_orientation_freshness import (
@@ -185,6 +189,34 @@ class VideoStructuralOrientationFreshnessTests(unittest.TestCase):
         self.assertEqual(status.freshness, FRESHNESS_CURRENT)
         self.assertFalse(status.coverage_complete)
         self.assertEqual(status.coverage_status, DECODE_STATUS_TRUNCATED)
+
+    def test_hard_decode_failure_is_not_current(self) -> None:
+        failed = VideoStructuralOrientationResult(
+            sample_id="sample_1",
+            frame_outcomes=(),
+            reported_frame_count=None,
+            decoded_frame_count=0,
+            scientifically_valid_frame_count=0,
+            terminal_decoding_status=DECODE_STATUS_OPEN_FAILED,
+            terminal_decoding_reason="Cannot open data file",
+        )
+        inputs = _inputs()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            save_video_structural_orientation_snapshot(
+                root,
+                "sample_1",
+                failed,
+                run_id="run-failed",
+                run_inputs=inputs,
+            )
+            status = evaluate_video_structural_snapshot_freshness(
+                root, "sample_1", inputs
+            )
+        self.assertEqual(status.presence, "present")
+        self.assertEqual(status.freshness, FRESHNESS_STALE)
+        self.assertFalse(status.is_current)
+        self.assertEqual(status.coverage_status, DECODE_STATUS_OPEN_FAILED)
 
     def test_missing_and_corrupt_snapshots_are_safe(self) -> None:
         inputs = _inputs()

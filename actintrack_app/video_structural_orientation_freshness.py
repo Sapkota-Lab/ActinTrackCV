@@ -13,12 +13,23 @@ from pathlib import Path
 
 import numpy as np
 
+from actintrack_app.preview_workflow import (
+    DECODE_STATUS_EMPTY,
+    DECODE_STATUS_OPEN_FAILED,
+)
 from actintrack_app.video_structural_orientation_persistence import (
     VideoStructuralOrientationDraftCorruptError,
     VideoStructuralOrientationPersistenceError,
     VideoStructuralOrientationRunInputs,
     VideoStructuralOrientationSnapshot,
     load_video_structural_orientation_snapshot,
+)
+
+_HARD_DECODE_FAILURE_STATUSES = frozenset(
+    {
+        DECODE_STATUS_OPEN_FAILED,
+        DECODE_STATUS_EMPTY,
+    }
 )
 
 PRESENCE_MISSING = "missing"
@@ -76,9 +87,15 @@ def evaluate_video_structural_snapshot_freshness(
         )
     current = video_structural_run_inputs_match(snapshot.run_inputs, current_inputs)
     result = snapshot.result
+    hard_failure = (
+        result.decoded_frame_count <= 0
+        or result.terminal_decoding_status in _HARD_DECODE_FAILURE_STATUSES
+    )
     return VideoStructuralSnapshotFreshness(
         presence=PRESENCE_PRESENT,
-        freshness=FRESHNESS_CURRENT if current else FRESHNESS_STALE,
+        freshness=(
+            FRESHNESS_CURRENT if current and not hard_failure else FRESHNESS_STALE
+        ),
         coverage_status=result.terminal_decoding_status,
         coverage_complete=bool(result.decoding_complete),
         coverage_reason=result.terminal_decoding_reason,

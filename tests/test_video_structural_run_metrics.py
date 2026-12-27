@@ -18,7 +18,6 @@ from actintrack_app.gui import MainWindow
 from actintrack_app.media_capabilities import SampleMediaType
 from actintrack_app.metadata import get_sample_annotation, save_sample_crop_annotation
 from actintrack_app.metrics_compute import (
-    VIDEO_STRUCTURAL_DECODE_ISOLATION,
     compute_and_persist_video_structural_orientation,
     compute_video_metrics,
 )
@@ -41,7 +40,12 @@ from actintrack_app.scientific_annotations import (
 from actintrack_app.structural_orientation import StructuralOrientationSettings
 from actintrack_app.timing_provenance import TimingMetadata
 from actintrack_app.utils import CROP_METADATA_JSON, METADATA_DIR
+from actintrack_app.preview_workflow import DECODE_STATUS_OPEN_FAILED
+from actintrack_app.video_structural_orientation import (
+    VideoStructuralOrientationResult,
+)
 from actintrack_app.video_structural_orientation_freshness import (
+    FRESHNESS_CURRENT,
     FRESHNESS_STALE,
     evaluate_video_structural_snapshot_freshness,
 )
@@ -171,7 +175,6 @@ class VideoStructuralRunMetricsGateTests(unittest.TestCase):
             inspect.getsource(MainWindow._resolve_metric_preview_analysis_for_sample),
         )
         self.assertIn("compute_and_persist_video_structural_orientation", source)
-        self.assertIn("indexed sequential decode", VIDEO_STRUCTURAL_DECODE_ISOLATION)
 
 
 class VideoStructuralRunMetricsComputeTests(unittest.TestCase):
@@ -200,14 +203,9 @@ class VideoStructuralRunMetricsComputeTests(unittest.TestCase):
             )
             result = compute_and_persist_video_structural_orientation(
                 root=root,
-                path=video,
-                orientation=OrientationState(),
-                roi=crop,
                 sample_id="sample_1",
                 run_id="run-structural-1",
                 run_inputs=inputs,
-                nucleus_xy_px=nucleus,
-                valid_mask=mask,
             )
             loaded = load_video_structural_orientation_snapshot(root, "sample_1")
         self.assertIsNotNone(loaded)
@@ -215,6 +213,105 @@ class VideoStructuralRunMetricsComputeTests(unittest.TestCase):
         self.assertEqual(loaded.run_id, "run-structural-1")
         self.assertEqual(loaded.result.sample_id, "sample_1")
         self.assertEqual(len(loaded.result.frame_outcomes), len(result.frame_outcomes))
+        self.assertEqual(loaded.run_inputs.nucleus_xy_px, nucleus)
+        self.assertEqual(loaded.run_inputs.effective_oriented_crop, crop)
+
+    def test_compute_uses_run_inputs_not_duplicate_arguments(self) -> None:
+        crop = RectROI(8, 8, 96, 96)
+        inputs = VideoStructuralOrientationRunInputs(
+            source_identity=VideoStructuralOrientationSourceIdentity(
+                path="/tmp/clip.avi",
+                filename="clip.avi",
+            ),
+            orientation=OrientationState(rotation_angle_degrees=90.0),
+            effective_oriented_crop=crop,
+            nucleus_xy_px=(20.0, 48.0),
+            cell_region=None,
+            cutoff_boundary=None,
+            valid_mask=np.ones((96, 96), dtype=bool),
+            settings=StructuralOrientationSettings(sample_spacing_px=4),
+        )
+        failed = VideoStructuralOrientationResult(
+            sample_id="sample_1",
+            frame_outcomes=(),
+            reported_frame_count=None,
+            decoded_frame_count=0,
+            scientifically_valid_frame_count=0,
+            terminal_decoding_status=DECODE_STATUS_OPEN_FAILED,
+            terminal_decoding_reason="Cannot open data file",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch(
+                "actintrack_app.metrics_compute.compute_video_structural_orientation_from_path",
+                return_value=failed,
+            ) as mocked:
+                result = compute_and_persist_video_structural_orientation(
+                    root=root,
+                    sample_id="sample_1",
+                    run_id="run-structural-1",
+                    run_inputs=inputs,
+                )
+            mocked.assert_called_once_with(
+                Path(inputs.source_identity.path),
+                inputs.orientation,
+                inputs.effective_oriented_crop,
+                sample_id="sample_1",
+                nucleus_xy_px=inputs.nucleus_xy_px,
+                valid_mask=inputs.valid_mask,
+                settings=inputs.settings,
+            )
+            self.assertEqual(result.terminal_decoding_status, DECODE_STATUS_OPEN_FAILED)
+            self.assertIsNone(
+                load_video_structural_orientation_snapshot(root, "sample_1")
+            )
+
+    def test_open_failed_rerun_preserves_last_good_snapshot(self) -> None:
+        frames = [_cable_frame(angle) for angle in (0.0, 45.0, 90.0)]
+        crop = RectROI(8, 8, 96, 96)
+        nucleus = (20.0, 48.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = root / "clip.avi"
+            if not _write_video(video, frames):
+                self.skipTest("MJPG encoder is unavailable")
+            mask = np.ones((96, 96), dtype=bool)
+            inputs = VideoStructuralOrientationRunInputs(
+                source_identity=VideoStructuralOrientationSourceIdentity(
+                    path=str(video.resolve()),
+                    filename=video.name,
+                ),
+                orientation=OrientationState(),
+                effective_oriented_crop=crop,
+                nucleus_xy_px=nucleus,
+                cell_region=None,
+                cutoff_boundary=None,
+                valid_mask=mask,
+                settings=StructuralOrientationSettings(),
+            )
+            compute_and_persist_video_structural_orientation(
+                root=root,
+                sample_id="sample_1",
+                run_id="run-good",
+                run_inputs=inputs,
+            )
+            video.write_bytes(b"not-a-video")
+            failed = compute_and_persist_video_structural_orientation(
+                root=root,
+                sample_id="sample_1",
+                run_id="run-failed",
+                run_inputs=inputs,
+            )
+            loaded = load_video_structural_orientation_snapshot(root, "sample_1")
+            freshness = evaluate_video_structural_snapshot_freshness(
+                root, "sample_1", inputs
+            )
+        self.assertEqual(failed.terminal_decoding_status, DECODE_STATUS_OPEN_FAILED)
+        self.assertIsNotNone(loaded)
+        assert loaded is not None
+        self.assertEqual(loaded.run_id, "run-good")
+        self.assertEqual(freshness.freshness, FRESHNESS_CURRENT)
+        self.assertGreater(loaded.result.scientifically_valid_frame_count, 0)
 
     def test_motion_compute_still_requires_timing(self) -> None:
         timing = TimingMetadata(

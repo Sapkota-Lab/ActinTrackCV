@@ -27,6 +27,8 @@ from actintrack_app.optical_flow_motion_index import (
 )
 from actintrack_app.orientation import OrientationState, RectROI
 from actintrack_app.preview_workflow import (
+    DECODE_STATUS_EMPTY,
+    DECODE_STATUS_OPEN_FAILED,
     CroppedPreviewAnalysis,
     analyze_cropped_preview,
     load_cropped_frame_from_image,
@@ -171,35 +173,48 @@ def compute_video_metrics(
 # Structural video orientation uses the indexed VO-1 reader so decode coverage
 # stays explicit. Motion keeps load_cropped_frames_from_video. The loaders stay
 # isolated because their coverage semantics differ.
-VIDEO_STRUCTURAL_DECODE_ISOLATION = (
-    "Structural video orientation uses indexed sequential decode; "
-    "motion keeps the existing cropped-frame loader."
+_HARD_VIDEO_STRUCTURAL_DECODE_FAILURES = frozenset(
+    {
+        DECODE_STATUS_OPEN_FAILED,
+        DECODE_STATUS_EMPTY,
+    }
 )
+
+
+def _video_structural_hard_decode_failure(
+    result: VideoStructuralOrientationResult,
+) -> bool:
+    return (
+        result.decoded_frame_count <= 0
+        or result.terminal_decoding_status in _HARD_VIDEO_STRUCTURAL_DECODE_FAILURES
+    )
 
 
 def compute_and_persist_video_structural_orientation(
     *,
     root: Path,
-    path: Path,
-    orientation: OrientationState,
-    roi: RectROI,
     sample_id: str,
     run_id: str,
     run_inputs: VideoStructuralOrientationRunInputs,
-    nucleus_xy_px: tuple[float, float] | None,
-    valid_mask: np.ndarray | None,
-    settings: StructuralOrientationSettings | None = None,
 ) -> VideoStructuralOrientationResult:
-    """Run VO-1 on one video and atomically persist the VO-2A snapshot."""
+    """Run VO-1 from ``run_inputs`` and persist only a usable snapshot.
+
+    Compute orientation, crop, nucleus, mask, and settings come from
+    ``run_inputs`` so recorded provenance cannot diverge from the actual run.
+    Hard decode failures such as ``open_failed`` leave any previous good
+    snapshot untouched.
+    """
     result = compute_video_structural_orientation_from_path(
-        path,
-        orientation,
-        roi,
+        Path(run_inputs.source_identity.path),
+        run_inputs.orientation,
+        run_inputs.effective_oriented_crop,
         sample_id=sample_id,
-        nucleus_xy_px=nucleus_xy_px,
-        valid_mask=valid_mask,
-        settings=settings,
+        nucleus_xy_px=run_inputs.nucleus_xy_px,
+        valid_mask=run_inputs.valid_mask,
+        settings=run_inputs.settings,
     )
+    if _video_structural_hard_decode_failure(result):
+        return result
     save_video_structural_orientation_snapshot(
         root,
         sample_id,

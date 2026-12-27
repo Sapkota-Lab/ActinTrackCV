@@ -14,7 +14,6 @@ from actintrack_app.video_metric_eligibility import (
     REASON_NUCLEUS_REVIEW,
     REASON_TIMING,
     evaluate_video_metric_eligibility,
-    image_orientation_block_reason,
     tracking_crop_minimum_px,
 )
 from actintrack_app.workflow_state import build_workflow_snapshot
@@ -97,34 +96,58 @@ class VideoMetricEligibilityTests(unittest.TestCase):
         self.assertEqual(too_small.motion_block_reason, REASON_CROP_MINIMUM)
         self.assertTrue(too_small.structural_eligible)
 
+    def test_no_timing_with_confirmed_nucleus_is_structurally_eligible(self) -> None:
+        result = evaluate_video_metric_eligibility(
+            **_ready_kwargs(has_valid_video_timing=False)
+        )
+        self.assertFalse(result.motion_eligible)
+        self.assertTrue(result.structural_eligible)
+        self.assertTrue(result.any_eligible)
+        self.assertEqual(result.motion_block_reason, REASON_TIMING)
+
+    def test_no_timing_without_nucleus_is_blocked(self) -> None:
+        result = evaluate_video_metric_eligibility(
+            **_ready_kwargs(has_valid_video_timing=False, nucleus_xy_px=None)
+        )
+        self.assertFalse(result.motion_eligible)
+        self.assertFalse(result.structural_eligible)
+        self.assertFalse(result.any_eligible)
+        self.assertEqual(result.motion_block_reason, REASON_TIMING)
+        self.assertEqual(result.structural_block_reason, REASON_NUCLEUS)
+
     def test_image_orientation_rules_are_unchanged(self) -> None:
-        self.assertIsNone(
-            image_orientation_block_reason(
-                has_sample=True,
-                has_data=True,
-                has_crop=True,
-                has_cell_region=True,
-                has_cutoff=True,
-                has_nucleus=True,
-            )
-        )
-        self.assertEqual(
-            image_orientation_block_reason(
-                has_sample=True,
-                has_data=True,
-                has_crop=True,
-                has_cell_region=True,
-                has_cutoff=True,
-                has_nucleus=False,
-            ),
-            REASON_NUCLEUS,
-        )
         image_caps = capabilities_for(SampleMediaType.IMAGE)
         video_caps = capabilities_for(SampleMediaType.VIDEO)
         self.assertTrue(image_caps.requires_nucleus_for_run)
         self.assertFalse(image_caps.requires_video_timing)
         self.assertTrue(video_caps.requires_video_timing)
         self.assertFalse(video_caps.requires_nucleus_for_run)
+        image_ready = build_workflow_snapshot(
+            has_sample=True,
+            has_crop=True,
+            has_cell_region=True,
+            has_nucleus=True,
+            has_cutoff=True,
+            timing_confirmed=False,
+            has_valid_video_timing=False,
+            metrics_present=False,
+            metrics_stale=False,
+            media_type=SampleMediaType.IMAGE,
+        )
+        self.assertTrue(image_ready.ready_to_run)
+        image_missing_nucleus = build_workflow_snapshot(
+            has_sample=True,
+            has_crop=True,
+            has_cell_region=True,
+            has_nucleus=False,
+            has_cutoff=True,
+            timing_confirmed=False,
+            has_valid_video_timing=False,
+            metrics_present=False,
+            metrics_stale=False,
+            media_type=SampleMediaType.IMAGE,
+        )
+        self.assertFalse(image_missing_nucleus.ready_to_run)
         video_ready = build_workflow_snapshot(
             has_sample=True,
             has_crop=True,

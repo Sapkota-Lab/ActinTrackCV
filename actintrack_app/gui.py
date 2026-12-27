@@ -2778,15 +2778,9 @@ class MainWindow(QMainWindow):
                 )
                 structural = compute_and_persist_video_structural_orientation(
                     root=self._project_root,
-                    path=path,
-                    orientation=orientation,
-                    roi=roi,
                     sample_id=sample_id,
                     run_id=run_id,
                     run_inputs=run_inputs,
-                    nucleus_xy_px=nucleus_xy_px,
-                    valid_mask=valid_mask,
-                    settings=settings,
                 )
                 if structural.scientifically_valid_frame_count > 0:
                     ok_any = True
