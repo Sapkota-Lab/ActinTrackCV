@@ -420,6 +420,7 @@ from actintrack_app.scientific_calibration import (
 )
 from actintrack_app.workflow_state import (
     WorkbenchLiveInputs,
+    build_manual_sample_result_rows,
     build_sample_result_rows,
     format_delete_samples_confirmation,
     nucleus_requires_alignment_review,
@@ -3834,6 +3835,12 @@ class MainWindow(QMainWindow):
             timing_confirmed = False
         sparse_ok = template is not None and template.status == "success"
         of_ok = of_view is not None and of_view.status == "success"
+        if snap.media_type is SampleMediaType.VIDEO:
+            stale_track = self.__dict__.get("_tracking_result_stale_by_sample") or {}
+            stale_of = self.__dict__.get("_optical_flow_stale_by_sample") or {}
+            if sample_is_stale(stale_track, stale_of, sid):
+                sparse_ok = False
+                of_ok = False
         orient_ok = (
             orientation is not None and orientation.status == "success"
         )
@@ -3842,15 +3849,27 @@ class MainWindow(QMainWindow):
         video_coverage = None
         video_note = ""
         show_video_orientation = False
-        if snap.media_type is SampleMediaType.VIDEO and snap.has_nucleus:
+        method_errors = (
+            (self.__dict__.get("_metric_method_errors_by_sample") or {}).get(sid) or {}
+        )
+        orientation_note = ""
+        image_orientation_stale = bool(
+            (self.__dict__.get("_image_result_stale_by_sample") or {}).get(sid)
+        )
+        if snap.media_type is SampleMediaType.IMAGE:
+            if image_orientation_stale:
+                orient_ok = False
+                orientation_note = "Outdated — run Metrics again"
+            elif orientation is not None and orientation.status != "success":
+                orientation_note = (
+                    orientation.failure_reason or "F-actin Orientation failed."
+                )
+        if snap.media_type is SampleMediaType.VIDEO:
             show_video_orientation = True
+            eligibility = self._video_eligibility_for_sample(sid)
             freshness = self._video_structural_freshness_for_sample(sid)
             summary = summarize_video_structural_freshness(
                 freshness, sample_id=sid, require_current=True
-            )
-            method_errors = (
-                (self.__dict__.get("_metric_method_errors_by_sample") or {}).get(sid)
-                or {}
             )
             video_equal, video_pooled, video_coverage, video_note = (
                 compact_sample_result_values(
@@ -3858,6 +3877,19 @@ class MainWindow(QMainWindow):
                     failed_rerun_reason=str(method_errors.get("structural") or ""),
                 )
             )
+            if not eligibility.structural_eligible:
+                video_note = (
+                    eligibility.structural_block_reason
+                    or "Video structural orientation is blocked."
+                )
+                video_equal = None
+                video_pooled = None
+            elif summary.presence == "missing":
+                video_note = (
+                    "No saved video structural orientation result. "
+                    "Run Metrics to compute it."
+                )
+        manual_rows = self._manual_sample_result_rows(sid, method_errors)
         rows = build_sample_result_rows(
             sparse_px=template.general_movement_px_per_frame if sparse_ok else None,
             sparse_um_s=template.general_movement if sparse_ok else None,
@@ -3889,8 +3921,75 @@ class MainWindow(QMainWindow):
             video_orientation_coverage_text=video_coverage,
             video_orientation_note=video_note,
             show_video_orientation=show_video_orientation,
+            orientation_note=orientation_note,
+            manual_rows=manual_rows,
         )
-        populate_sample_results_rows(self, rows, stale=snap.metrics_stale)
+        populate_sample_results_rows(self, rows, stale=False)
+
+    def _manual_sample_result_rows(
+        self, sample_id: str, method_errors: dict[str, str]
+    ) -> tuple:
+        from actintrack_app.manual_filament_orientation_display import (
+            load_manual_filament_orientation_display,
+        )
+        from actintrack_app.manual_measurement_run import evaluate_manual_measurement_setup
+        from actintrack_app.manual_track_persistence import load_manual_tracks
+
+        failed = str(method_errors.get("manual") or "").strip()
+        setup = None
+        tracks = None
+        if self._project_root is not None:
+            setup = evaluate_manual_measurement_setup(
+                self._project_root,
+                sample_id,
+                nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+            )
+            try:
+                tracks = load_manual_tracks(self._project_root, sample_id)
+            except Exception:
+                tracks = None
+        pending = ""
+        if not failed and setup is not None and not setup.eligible and tracks is not None:
+            pending = setup.reason or "Manual measurement setup is incomplete."
+        display = None
+        if self._project_root is not None:
+            display = load_manual_filament_orientation_display(
+                self._project_root,
+                sample_id,
+                media_path=self._sample_media_path(sample_id),
+                nucleus_pending_review=self._sample_nucleus_pending_review(sample_id),
+            )
+        if display is None:
+            return build_manual_sample_result_rows(
+                presence="missing",
+                freshness=None,
+                is_current=False,
+                failed_reason=failed,
+                pending_reason=pending,
+            )
+        filaments = ()
+        if display.is_current and not failed:
+            filaments = tuple(
+                (
+                    item.track_name or item.track_id,
+                    item.pooled_median_deg,
+                    item.accepted_local_count,
+                )
+                for item in display.tracks
+            )
+        return build_manual_sample_result_rows(
+            presence=display.presence,
+            freshness=display.freshness,
+            is_current=display.is_current,
+            missing_reason=display.missing_reason,
+            failed_reason=failed,
+            pending_reason="" if display.presence == "present" else pending,
+            pooled_median_deg=display.video_pooled_median_deg if display.is_current else None,
+            equal_filaments_median_deg=(
+                display.equal_filaments_median_deg if display.is_current else None
+            ),
+            filaments=filaments,
+        )
 
     def _update_metric_freshness_label(self) -> None:
         if hasattr(self, "lbl_metric_status"):

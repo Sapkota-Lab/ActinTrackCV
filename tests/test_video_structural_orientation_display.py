@@ -562,6 +562,7 @@ class VideoStructuralDisplayGuiTests(unittest.TestCase):
             ]
             joined = "\n".join(labels)
             self.assertIn("General Movement", joined)
-            self.assertNotIn("Video F-actin Orientation", joined)
+            self.assertIn("Video F-actin Orientation", joined)
+            self.assertIn("Set the nucleus to run F-actin Orientation", joined)
         finally:
             window.close()

@@ -450,10 +450,12 @@ def populate_sample_results_rows(
         label = QLabel(row.label)
         label.setWordWrap(True)
         label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        label.setSizePolicy(
+        label_policy = QSizePolicy(
             QSizePolicy.Policy.Preferred,
-            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Minimum,
         )
+        label_policy.setHeightForWidth(True)
+        label.setSizePolicy(label_policy)
         apply_sample_results_label_style(label)
         if row.secondary:
             values = _SampleResultsValueStack(row.primary, row.secondary)
@@ -466,10 +468,12 @@ def populate_sample_results_rows(
             primary = QLabel(row.primary)
             primary.setWordWrap(True)
             primary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-            primary.setSizePolicy(
+            primary_policy = QSizePolicy(
                 QSizePolicy.Policy.Preferred,
-                QSizePolicy.Policy.Maximum,
+                QSizePolicy.Policy.Minimum,
             )
+            primary_policy.setHeightForWidth(True)
+            primary.setSizePolicy(primary_policy)
             apply_sample_results_value_style(primary)
             values_layout.addWidget(primary)
         line.addWidget(label, stretch=1)

@@ -341,6 +341,8 @@ def build_sample_result_rows(
     video_orientation_coverage_text: Optional[str] = None,
     video_orientation_note: str = "",
     show_video_orientation: bool = False,
+    orientation_note: str = "",
+    manual_rows: tuple[SampleResultDisplayRow, ...] = (),
 ) -> tuple[SampleResultDisplayRow, ...]:
     """Structured Sample Results rows from persisted display values."""
     caps = capabilities_for(_coerce_media_type(media_type))
@@ -394,7 +396,13 @@ def build_sample_result_rows(
             primary = "Nucleus required"
         else:
             primary = format_sample_result_degrees(orientation_deg)
-        rows.append(SampleResultDisplayRow("F-actin Orientation (median)", primary))
+        rows.append(
+            SampleResultDisplayRow(
+                "F-actin Orientation (median)",
+                primary,
+                note=orientation_note,
+            )
+        )
     if show_video_orientation and caps.is_video:
         rows.append(
             SampleResultDisplayRow(
@@ -415,6 +423,7 @@ def build_sample_result_rows(
                 video_orientation_coverage_text or SAMPLE_RESULT_MISSING,
             )
         )
+    rows.extend(manual_rows)
     if caps.supports_general_movement:
         if tracks_used is None:
             tracks_text = SAMPLE_RESULT_MISSING
@@ -426,6 +435,83 @@ def build_sample_result_rows(
     if caps.requires_video_timing:
         rows.append(
             SampleResultDisplayRow("Acquisition Interval", timing_label or SAMPLE_RESULT_MISSING)
+        )
+    return tuple(rows)
+
+
+def build_manual_sample_result_rows(
+    *,
+    presence: str,
+    freshness: str | None,
+    is_current: bool,
+    missing_reason: str = "",
+    failed_reason: str = "",
+    pending_reason: str = "",
+    pooled_median_deg: float | None = None,
+    equal_filaments_median_deg: float | None = None,
+    filaments: tuple[tuple[str, float | None, int], ...] = (),
+) -> tuple[SampleResultDisplayRow, ...]:
+    """Manual Sample Results rows that never mix stale or failed numbers."""
+    if failed_reason:
+        return (
+            SampleResultDisplayRow(
+                "Manual Filament Orientation",
+                SAMPLE_RESULT_MISSING,
+                note=failed_reason,
+            ),
+        )
+    if pending_reason:
+        return (
+            SampleResultDisplayRow(
+                "Manual Filament Orientation",
+                SAMPLE_RESULT_MISSING,
+                note=pending_reason,
+            ),
+        )
+    if presence in {"missing", "unavailable"} or (
+        presence == "present" and freshness is None and not is_current
+    ):
+        return (
+            SampleResultDisplayRow(
+                "Manual Filament Orientation",
+                SAMPLE_RESULT_MISSING,
+                note=missing_reason or "Manual measurements have not been run.",
+            ),
+        )
+    if presence == "corrupt":
+        return (
+            SampleResultDisplayRow(
+                "Manual Filament Orientation",
+                SAMPLE_RESULT_MISSING,
+                note=missing_reason or "Manual measurement snapshot is unreadable.",
+            ),
+        )
+    if freshness == "stale" or not is_current:
+        return (
+            SampleResultDisplayRow(
+                "Manual Filament Orientation",
+                SAMPLE_RESULT_MISSING,
+                note=missing_reason or "Saved manual Filament Orientation is outdated. Run Metrics again.",
+            ),
+        )
+    rows = [
+        SampleResultDisplayRow(
+            "Manual Filament Orientation (pooled median)",
+            format_sample_result_degrees(pooled_median_deg),
+        ),
+        SampleResultDisplayRow(
+            "Manual Filament Orientation (equal filaments)",
+            format_sample_result_degrees(equal_filaments_median_deg),
+        ),
+    ]
+    for name, median, count in filaments:
+        label = str(name or "Filament")
+        rows.append(
+            SampleResultDisplayRow(
+                label,
+                format_sample_result_degrees(median),
+                f"{int(count)} samples",
+            )
         )
     return tuple(rows)
 

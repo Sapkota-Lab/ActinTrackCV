@@ -1299,3 +1299,9 @@ def open_trace_filaments_dialog(window: "MainWindow") -> None:
         QMessageBox.critical(window, "Trace Filaments", str(exc))
         return
     dialog.exec()
+    refresh_results = getattr(window, "_update_sample_results_panel", None)
+    if callable(refresh_results):
+        refresh_results()
+    refresh_status = getattr(window, "_update_metric_freshness_label", None)
+    if callable(refresh_status):
+        refresh_status()
