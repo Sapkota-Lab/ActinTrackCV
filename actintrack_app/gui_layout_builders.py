@@ -338,6 +338,23 @@ def _clear_layout(layout: QVBoxLayout) -> None:
             _clear_layout(child)  # type: ignore[arg-type]
 
 
+def _configure_sample_results_value_label(label: QLabel) -> None:
+    """Size measurement values to their text, including a wrapped line.
+
+    A maximum vertical policy keeps the unwrapped size hint even when the
+    column is too narrow, which can separate the px/frame and µm/s lines.
+    """
+    label.setWordWrap(True)
+    label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+    policy = QSizePolicy(
+        QSizePolicy.Policy.Preferred,
+        QSizePolicy.Policy.Minimum,
+    )
+    policy.setHeightForWidth(True)
+    label.setSizePolicy(policy)
+    apply_sample_results_value_style(label)
+
+
 def populate_sample_results_rows(
     window: MainWindow,
     rows: tuple[SampleResultDisplayRow, ...] | list[SampleResultDisplayRow],
@@ -382,21 +399,20 @@ def populate_sample_results_rows(
         values_layout.setContentsMargins(0, 0, 0, 0)
         values_layout.setSpacing(SAMPLE_RESULTS_PAIR_SPACING)
         primary = QLabel(row.primary)
-        primary.setWordWrap(True)
-        primary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-        primary.setSizePolicy(
-            QSizePolicy.Policy.Preferred,
-            QSizePolicy.Policy.Maximum,
-        )
-        apply_sample_results_value_style(primary)
+        if row.secondary:
+            _configure_sample_results_value_label(primary)
+        else:
+            primary.setWordWrap(True)
+            primary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+            primary.setSizePolicy(
+                QSizePolicy.Policy.Preferred,
+                QSizePolicy.Policy.Maximum,
+            )
+            apply_sample_results_value_style(primary)
         values_layout.addWidget(primary)
         if row.secondary:
             secondary = QLabel(row.secondary)
-            secondary.setWordWrap(True)
-            secondary.setAlignment(
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
-            )
-            apply_sample_results_value_style(secondary)
+            _configure_sample_results_value_label(secondary)
             values_layout.addWidget(secondary)
         line.addWidget(label, stretch=1)
         line.addWidget(values, stretch=0)
