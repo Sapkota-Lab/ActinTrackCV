@@ -69,8 +69,7 @@ class _SampleLoadReadScope:
             return True, copy.deepcopy(value)
         return True, value
 
-    def put(self, kind: str, path: Path, value: Any) -> None:
-        identity = file_identity(path)
+    def put(self, kind: str, identity: _FileIdentity, value: Any) -> None:
         stored = copy.deepcopy(value) if kind == "manual_tracks" and value is not None else value
         self._entries[(kind, identity.path)] = _CachedRead(identity, stored)
 
@@ -100,9 +99,10 @@ def store_sample_load_read(
     scope = current_sample_load_read_scope()
     if scope is None:
         return
-    if expected_identity is not None and file_identity(path) != expected_identity:
+    verified_identity = file_identity(path)
+    if expected_identity is not None and verified_identity != expected_identity:
         return
-    scope.put(kind, path, value)
+    scope.put(kind, verified_identity, value)
 
 
 def invalidate_sample_load_read(kind: str, path: Path) -> None:
