@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from actintrack_app.analysis_service import toward_nucleus_px_from_payload
 from actintrack_app.optical_flow_motion_index import OpticalFlowResult
 from actintrack_app.preview_workflow import CroppedPreviewAnalysis
 from actintrack_app.timing_provenance import (
@@ -25,6 +26,7 @@ class SampleTrackingResultView:
     tracks_requested: int = 0
     valid_steps: int = 0
     toward_nucleus_velocity: Optional[float] = None
+    toward_nucleus_px_per_frame: Optional[float] = None
     failure_reason: str = ""
     analysis_seconds_per_frame: Optional[float] = None
     timing_source: str = ""
@@ -120,6 +122,35 @@ def _sparse_px_from_payload(data: dict[str, Any], general_movement: float) -> Op
         return None
 
 
+def _toward_nucleus_px_from_preview(
+    analysis: CroppedPreviewAnalysis,
+) -> Optional[float]:
+    if analysis.toward_nucleus_velocity_um_per_s is None:
+        return None
+    from actintrack_app.motion_index import serialize_video_tracking_result
+
+    payload: dict[str, Any] = {
+        "toward_nucleus_velocity_um_per_s": analysis.toward_nucleus_velocity_um_per_s,
+    }
+    if analysis.params is not None:
+        payload["parameters"] = {
+            "seconds_per_frame": float(analysis.params.seconds_per_frame),
+            "microns_per_pixel": float(analysis.params.microns_per_pixel),
+        }
+        payload["tracking_result"] = serialize_video_tracking_result(
+            analysis.tracks,
+            analysis.params,
+            nucleus_xy_px=analysis.nucleus_reference_xy_px,
+        )
+    if analysis.nucleus_reference_xy_px is not None:
+        payload["nucleus_reference"] = {
+            "x_px": float(analysis.nucleus_reference_xy_px[0]),
+            "y_px": float(analysis.nucleus_reference_xy_px[1]),
+            "coordinate_space": "crop_local_pixels",
+        }
+    return toward_nucleus_px_from_payload(payload)
+
+
 def tracking_result_view_from_dict(data: dict[str, Any]) -> SampleTrackingResultView:
     tracks_used = int(data.get("num_tracks_with_valid_steps", 0) or 0)
     tracks_started = int(
@@ -157,6 +188,12 @@ def tracking_result_view_from_dict(data: dict[str, Any]) -> SampleTrackingResult
         valid_steps=int(data.get("total_valid_steps", 0) or 0),
         toward_nucleus_velocity=optional_gui_float(
             data.get("toward_nucleus_velocity_um_per_s")
+        ),
+        toward_nucleus_px_per_frame=(
+            toward_nucleus_px_from_payload(data)
+            if optional_gui_float(data.get("toward_nucleus_velocity_um_per_s"))
+            is not None
+            else None
         ),
         analysis_seconds_per_frame=spf,
         timing_source=source,
@@ -203,6 +240,7 @@ def tracking_result_view_from_preview(
         tracks_requested=max(requested, analysis.num_tracks_started),
         valid_steps=analysis.total_valid_steps,
         toward_nucleus_velocity=analysis.toward_nucleus_velocity_um_per_s,
+        toward_nucleus_px_per_frame=_toward_nucleus_px_from_preview(analysis),
         analysis_seconds_per_frame=spf,
         timing_source=timing_source,
         timing_confirmed=timing_confirmed,

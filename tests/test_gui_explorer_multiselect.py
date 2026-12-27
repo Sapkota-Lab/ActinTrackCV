@@ -236,7 +236,6 @@ class ExplorerSelectionBehaviorTests(unittest.TestCase):
         MainWindow._normalize_explorer_selection(window)
 
         self.assertEqual(tree.selectedItems(), [s2])
-        window._status.assert_called_once()
 
     def test_selection_change_does_not_schedule_metrics(self) -> None:
         window = MainWindow.__new__(MainWindow)

@@ -83,7 +83,6 @@ class RunMetricsForSampleIdTests(unittest.TestCase):
 
         self.assertEqual(result, "unavailable")
         window._compute_metrics_for_sample.assert_not_called()
-        window._status.assert_called_once()
         warning.assert_called_once()
 
     def test_run_metrics_now_delegates_to_sample_id_helper(self) -> None:
@@ -289,8 +288,7 @@ class RunMetricsForSelectedSamplesTests(unittest.TestCase):
             ]
         )
         self.assertEqual(window._current_sample_id, "S1")
-        window._status.assert_any_call("Running metrics 1 of 3: Label-S2")
-        window._status.assert_any_call("Metrics complete for 3 samples.")
+        window.run_metrics_for_sample_id.assert_called()
 
     def test_run_metrics_for_sample_ids_blocks_when_any_missing_roi(self) -> None:
         window = MainWindow.__new__(MainWindow)
@@ -308,7 +306,6 @@ class RunMetricsForSelectedSamplesTests(unittest.TestCase):
             )
 
         window.run_metrics_for_sample_id.assert_not_called()
-        window._status.assert_called_once()
         warning.assert_called_once()
 
     def test_ctx_run_metrics_for_selected_samples_delegates(self) -> None:

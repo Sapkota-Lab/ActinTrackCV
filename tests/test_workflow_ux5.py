@@ -313,7 +313,7 @@ class SampleResultsOptionalNucleusTests(unittest.TestCase):
         )
         self.assertIn("General Movement", text)
         self.assertIn("Optical Flow", text)
-        self.assertIn("1.00 px/frame", text)
+        self.assertIn("1.000 px/frame", text)
         self.assertIn("Toward Nucleus", text)
         self.assertIn("Nucleus required", text)
         self.assertNotIn("F-actin Orientation", text)
@@ -334,7 +334,7 @@ class SampleResultsOptionalNucleusTests(unittest.TestCase):
             timing_confirmed=True,
             has_nucleus=True,
         )
-        self.assertIn("0.50 µm/s", text)
+        self.assertIn("0.500 µm/s", text)
         self.assertNotIn("F-actin Orientation", text)
         self.assertNotIn("33.0°", text)
         self.assertNotIn("Nucleus required", text)
@@ -390,7 +390,8 @@ class MetricAnalysisStaleUx5Tests(unittest.TestCase):
 class MetricAnalysisInspectionModeTests(unittest.TestCase):
     def test_inspection_modes_not_tracking_method_label(self) -> None:
         builders = _read("actintrack_app/gui_layout_builders.py")
-        self.assertIn("Display / Inspection Mode", builders)
+        self.assertIn("Inspection Mode", builders)
+        self.assertNotIn("Display / Inspection Mode", builders)
         self.assertIn('addItem("F-actin Orientation", "orientation")', builders)
         self.assertIn('addItem("Optical Flow", "optical_flow")', builders)
         self.assertNotIn("Tracking method", builders)

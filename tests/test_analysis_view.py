@@ -196,13 +196,15 @@ class AnalysisViewPrimaryTableTests(unittest.TestCase):
         self.assertEqual(_headers(self.widget.tbl_breed_summary), PRIMARY_SUMMARY_HEADERS)
         self.assertEqual(_headers(self.widget.tbl_sample_details), SAMPLE_DETAIL_HEADERS)
         self.assertEqual(_headers(self.widget.tbl_comparison), COMPARISON_HEADERS)
+        self.assertIn("px/frame", " ".join(PRIMARY_SUMMARY_HEADERS))
+        self.assertIn("µm/s", " ".join(PRIMARY_SUMMARY_HEADERS))
 
     def test_group_summary_shows_metric_specific_n(self) -> None:
         row = _row_index(self.widget.tbl_breed_summary, 0, "Control")
-        gm = self.widget.tbl_breed_summary.item(row, 2)
-        of_item = self.widget.tbl_breed_summary.item(row, 3)
-        tn = self.widget.tbl_breed_summary.item(row, 4)
-        ori = self.widget.tbl_breed_summary.item(row, 5)
+        gm = self.widget.tbl_breed_summary.item(row, 3)
+        of_item = self.widget.tbl_breed_summary.item(row, 5)
+        tn = self.widget.tbl_breed_summary.item(row, 7)
+        ori = self.widget.tbl_breed_summary.item(row, 8)
         self.assertIn("0.1600", gm.text())
         self.assertIn("n=2", gm.text())
         self.assertIn("0.0900", of_item.text())
@@ -215,10 +217,10 @@ class AnalysisViewPrimaryTableTests(unittest.TestCase):
 
     def test_missing_nucleus_metrics_are_unavailable_not_zero(self) -> None:
         row = _row_index(self.widget.tbl_sample_details, 1, "Sample 2")
-        gm = self.widget.tbl_sample_details.item(row, 3)
-        of_item = self.widget.tbl_sample_details.item(row, 4)
-        tn = self.widget.tbl_sample_details.item(row, 5)
-        ori = self.widget.tbl_sample_details.item(row, 6)
+        gm = self.widget.tbl_sample_details.item(row, 4)
+        of_item = self.widget.tbl_sample_details.item(row, 6)
+        tn = self.widget.tbl_sample_details.item(row, 8)
+        ori = self.widget.tbl_sample_details.item(row, 9)
         self.assertIn("0.20", gm.text())
         self.assertIn("0.10", of_item.text())
         self.assertEqual(tn.text(), "—")
@@ -258,10 +260,10 @@ class AnalysisViewPrimaryTableTests(unittest.TestCase):
     def test_comparison_ranks_current_metrics_without_legacy_columns(self) -> None:
         row = _row_index(self.widget.tbl_comparison, 1, "Mutant")
         self.assertEqual(self.widget.tbl_comparison.item(row, 0).text(), "1")
-        self.assertIn("0.3000", self.widget.tbl_comparison.item(row, 2).text())
-        self.assertIn("0.2200", self.widget.tbl_comparison.item(row, 3).text())
-        self.assertIn("0.1100", self.widget.tbl_comparison.item(row, 4).text())
-        self.assertIn("55.00", self.widget.tbl_comparison.item(row, 5).text())
+        self.assertIn("0.3000", self.widget.tbl_comparison.item(row, 3).text())
+        self.assertIn("0.2200", self.widget.tbl_comparison.item(row, 5).text())
+        self.assertIn("0.1100", self.widget.tbl_comparison.item(row, 7).text())
+        self.assertIn("55.00", self.widget.tbl_comparison.item(row, 8).text())
 
     def test_orientation_sample_median_is_not_applied_to_group_rows(self) -> None:
         for table, headers in (
@@ -279,47 +281,45 @@ class AnalysisViewPrimaryTableTests(unittest.TestCase):
 
         group = self.widget.tbl_breed_summary.item(
             _row_index(self.widget.tbl_breed_summary, 0, "Control"),
-            5,
+            8,
         )
         self.assertEqual(group.toolTip(), orientation_group_tooltip(1))
         self.assertIn("Mean of", group.toolTip())
         self.assertNotIn("Median of contributing", group.toolTip())
         movement = self.widget.tbl_breed_summary.item(
             _row_index(self.widget.tbl_breed_summary, 0, "Control"),
-            2,
+            3,
         )
         self.assertEqual(movement.toolTip(), "Mean of 2 samples")
         self.assertEqual(orientation_group_tooltip(2), "Mean of 2 capable sample medians")
 
         sample = self.widget.tbl_sample_details.item(
             _row_index(self.widget.tbl_sample_details, 1, "Sample 1"),
-            6,
+            9,
         )
         self.assertEqual(sample.toolTip(), SAMPLE_ORIENTATION_TOOLTIP)
         missing = self.widget.tbl_sample_details.item(
             _row_index(self.widget.tbl_sample_details, 1, "Sample 2"),
-            6,
+            9,
         )
         self.assertIn("nucleus", missing.toolTip().lower())
         self.assertNotIn("Median of contributing", missing.toolTip())
 
         comparison = self.widget.tbl_comparison.item(
             _row_index(self.widget.tbl_comparison, 1, "Control"),
-            5,
+            8,
         )
         self.assertIn("means of capable sample medians", comparison.toolTip())
         self.assertNotIn("Median F-actin", comparison.toolTip())
 
-    def test_orientation_hint_is_structural(self) -> None:
-        text = self.widget.lbl_metric_hint.text()
-        self.assertIn("0° radial", text)
-        self.assertIn("90° tangential", text)
-        self.assertIn("not a motion angle", text.lower())
+    def test_orientation_hint_paragraph_is_removed(self) -> None:
+        self.assertFalse(hasattr(self.widget, "lbl_metric_hint"))
         headers = " ".join(
             _headers(self.widget.tbl_breed_summary)
             + _headers(self.widget.tbl_sample_details)
         )
         self.assertNotIn("motion angle", headers.lower())
+        self.assertIn("F-actin Orientation (°)", headers)
 
     def test_view_does_not_recompute_science(self) -> None:
         src = inspect.getsource(AnalysisViewWidget.refresh)

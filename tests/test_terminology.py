@@ -51,7 +51,7 @@ class UserFacingTerminologyTests(unittest.TestCase):
         self.assertNotIn("btn_playback_pause", combined)
         self.assertIn("_populate_roi_actions_menu", src)
         self.assertIn("inside_roi", src)
-        self.assertIn("build_roi_workflow_strip", layout_src)
+        self.assertNotIn("build_roi_workflow_strip", layout_src)
         self.assertIn("build_metric_status_labels_row", layout_src)
         self.assertIn("slider_sample_frame", combined)
         self.assertIn("lbl_sample_frame", combined)
@@ -73,9 +73,6 @@ class UserFacingTerminologyTests(unittest.TestCase):
         hidden_orient_block = layout_src.split("def build_hidden_orientation_host", 1)[
             1
         ].split("def build_hidden_export_host", 1)[0]
-        workflow_block = layout_src.split("def build_roi_workflow_strip", 1)[1].split(
-            "def build_metric_status_labels_row", 1
-        )[0]
         metric_labels_block = layout_src.split(
             "def build_metric_status_labels_row", 1
         )[1].split("def create_metric_action_buttons", 1)[0]
@@ -83,12 +80,11 @@ class UserFacingTerminologyTests(unittest.TestCase):
         self.assertIn("tracking_result_group_title", combined)
         self.assertNotIn("Tracking Result: No sample selected", combined)
         self.assertNotIn("'s Tracking Result", combined)
-        self.assertNotIn("build_export_name_panel(window)", workflow_block)
         self.assertNotIn("build_export_name_panel(window)", metric_labels_block)
         self.assertIn("build_hidden_export_host(window)", layout_src)
         self.assertIn("configure_orient_panel_action_button", layout_src)
-        self.assertNotIn('QGroupBox("Orient and ROI")', workflow_block)
-        self.assertNotIn('QGroupBox("Export Name")', workflow_block)
+        self.assertNotIn('QGroupBox("Orient and ROI")', metric_labels_block)
+        self.assertNotIn('QGroupBox("Export Name")', metric_labels_block)
         export_name_block = layout_src.split("def build_export_name_panel", 1)[1].split(
             "def build_hidden_orientation_controls", 1
         )[0]
@@ -103,13 +99,13 @@ class UserFacingTerminologyTests(unittest.TestCase):
         self.assertNotIn("Dr. Ju", src)
         self.assertIn('"Metric Analysis"', layout_src)
         self.assertNotIn("Select a data file first", src)
-        self.assertNotIn("roi_section", workflow_block)
+        self.assertNotIn("roi_section", metric_labels_block)
         self.assertNotIn("orient_actions_row", hidden_orient_block)
         self.assertNotIn('QLabel("Rotation:")', hidden_orient_block)
-        self.assertNotIn("Mirror Y-Axis", workflow_block)
+        self.assertNotIn("Mirror Y-Axis", metric_labels_block)
         self.assertIn("build_hidden_orientation_controls", layout_src)
-        self.assertNotIn("build_export_name_panel(window)", workflow_block)
-        self.assertNotIn("orient_extras", workflow_block)
+        self.assertNotIn("build_export_name_panel(window)", metric_labels_block)
+        self.assertNotIn("orient_extras", metric_labels_block)
         self.assertNotIn('addTab(sample_tab, "Sample")', layout_src)
 
     def test_workbench_center_image_scaffold(self) -> None:
@@ -124,13 +120,19 @@ class UserFacingTerminologyTests(unittest.TestCase):
             "def build_roi_preview_panel", 1
         )[0]
         roi_preview_block = layout_src.split("def build_roi_preview_panel", 1)[1].split(
-            "def build_roi_workflow_strip", 1
+            "def build_metric_status_labels_row", 1
+        )[0]
+        inspector_block = layout_src.split("def build_right_inspector", 1)[1].split(
+            "def build_sample_results_beside_canvas", 1
         )[0]
         self.assertIn("build_preview_workspace_host(window)", center_block)
         self.assertIn("images_layout = QHBoxLayout(panel)", preview_panel_block)
-        self.assertIn("build_roi_workflow_strip(window, layout)", workspace_block)
-        self.assertIn("build_metric_status_labels_row(window, layout)", workspace_block)
-        self.assertIn("build_sample_playback_controls(window, layout)", workspace_block)
+        self.assertIn("build_right_inspector(window)", preview_panel_block)
+        self.assertNotIn("lbl_roi_save_status", inspector_block)
+        self.assertIn("build_metric_status_labels_row(window, layout)", inspector_block)
+        self.assertIn("build_sample_playback_controls(window, image_layout)", preview_panel_block)
+        self.assertNotIn("lbl_roi_save_status", workspace_block)
+        self.assertNotIn("build_sample_playback_controls(window, layout)", workspace_block)
         self.assertNotIn(
             "build_sample_playback_controls(window, center_layout)",
             center_block,
@@ -138,7 +140,7 @@ class UserFacingTerminologyTests(unittest.TestCase):
         self.assertIn("window.roi_preview_canvas", roi_preview_block)
         self.assertNotIn("window.lbl_sample_results", roi_preview_block)
         self.assertIn("set_interactive(False)", roi_preview_block)
-        self.assertIn("configure_workbench_adjacent_panel(host)", roi_preview_block)
+        self.assertIn("configure_workbench_adjacent_panel(host, pin_width=False)", roi_preview_block)
         self.assertNotIn("def build_right_sidebar", layout_src)
         self.assertNotIn("build_right_sidebar(window)", layout_src)
         self.assertIn("build_main_workspace", layout_src)
@@ -151,9 +153,6 @@ class UserFacingTerminologyTests(unittest.TestCase):
         hidden_orient_block = layout_src.split("def build_hidden_orientation_controls", 1)[
             1
         ].split("def build_analysis_page", 1)[0]
-        workflow_block = layout_src.split("def build_roi_workflow_strip", 1)[1].split(
-            "def build_metric_status_labels_row", 1
-        )[0]
         metric_labels_block = layout_src.split(
             "def build_metric_status_labels_row", 1
         )[1].split("def create_metric_action_buttons", 1)[0]
@@ -161,25 +160,23 @@ class UserFacingTerminologyTests(unittest.TestCase):
             "def build_preview_images_panel", 1
         )[0]
 
-        self.assertIn("window.lbl_roi_save_status", workflow_block)
+        self.assertNotIn("window.lbl_roi_save_status", layout_src)
         self.assertIn("window.lbl_metric_status", metric_labels_block)
         self.assertIn("window.lbl_last_analyzed", metric_labels_block)
-        self.assertNotIn("window.btn_roi_actions", workflow_block)
-        self.assertNotIn("Right-click the preview to suggest or clear ROI.", workflow_block)
         self.assertNotIn("window.btn_roi_actions", hidden_orient_block)
         self.assertNotIn("window.lbl_roi_save_status", hidden_orient_block)
         self.assertNotIn("build_roi_workflow_strip", hidden_orient_block)
         self.assertIn("window.spin_custom_angle", hidden_orient_block)
-        self.assertNotIn("window.btn_process", workflow_block)
-        self.assertNotIn("build_export_name_panel(window)", workflow_block)
-        self.assertIn("build_roi_workflow_strip(window, layout)", workspace_block)
+        inspector_block = layout_src.split("def build_right_inspector", 1)[1].split(
+            "def build_sample_results_beside_canvas", 1
+        )[0]
+        self.assertNotIn("lbl_roi_save_status", inspector_block)
+        self.assertIn("build_metric_status_labels_row(window, layout)", inspector_block)
+        self.assertNotIn("lbl_roi_save_status", workspace_block)
 
     def test_metric_status_labels_in_workbench_not_metric_strip(self) -> None:
         layout_src = _read("actintrack_app/gui_layout_builders.py")
         gui_src = _read("actintrack_app/gui.py")
-        workflow_block = layout_src.split("def build_roi_workflow_strip", 1)[1].split(
-            "def build_metric_status_labels_row", 1
-        )[0]
         metric_labels_block = layout_src.split(
             "def build_metric_status_labels_row", 1
         )[1].split("def create_metric_action_buttons", 1)[0]
@@ -187,8 +184,6 @@ class UserFacingTerminologyTests(unittest.TestCase):
             "def build_sample_playback_controls", 1
         )[0]
 
-        self.assertNotIn("window.lbl_metric_status", workflow_block)
-        self.assertNotIn("window.lbl_last_analyzed", workflow_block)
         self.assertIn("window.lbl_metric_status", metric_labels_block)
         self.assertIn("window.lbl_last_analyzed", metric_labels_block)
         self.assertNotIn("window.lbl_metric_status", metric_buttons_block)

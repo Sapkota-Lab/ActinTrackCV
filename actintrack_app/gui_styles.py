@@ -39,6 +39,7 @@ EXPLORER_TREE_HOST_OBJECT_NAME = "explorerTreeHost"
 EXPLORER_ROOT_ROW_OBJECT_NAME = "explorerRootRow"
 EXPLORER_ROOT_PATH_OBJECT_NAME = "explorerRootPath"
 ROI_PREVIEW_PANEL_OBJECT_NAME = "roiPreviewPanel"
+INSPECTOR_SCROLL_OBJECT_NAME = "inspectorScroll"
 WORKSPACE_PREVIEW_PANEL_OBJECT_NAME = "workspacePreviewPanel"
 WORKBENCH_ACTION_BUTTON_OBJECT_NAME = "workbenchActionButton"
 WORKBENCH_PLAYBACK_BUTTON_OBJECT_NAME = "workbenchPlaybackButton"
@@ -102,6 +103,10 @@ EXPLORER_TREE_CONTENT_LEFT_PADDING = EXPLORER_CONTENT_LEFT_PADDING + EXPLORER_TR
 COLOR_HINT = "#888888"
 COLOR_HINT_MUTED = "#aaaaaa"
 COLOR_SMALL_LABEL = "#9da5b4"
+COLOR_SAMPLE_RESULT_VALUE = "#f0f0f0"
+COLOR_INSPECTOR_SCROLL_HANDLE = "#909090"
+COLOR_INSPECTOR_SCROLL_HANDLE_HOVER = "#a8a8a8"
+COLOR_INSPECTOR_SCROLL_TRACK = "#252526"
 COLOR_DIALOG_DESCRIPTION = "#666666"
 COLOR_STATUS_SAVED = "#9ad4c8"
 COLOR_STATUS_WARNING = "#ccaa66"
@@ -132,6 +137,26 @@ STYLE_SMALL_LABEL = (
 )
 STYLE_INSPECTOR_FIELD_LABEL = (
     f"color: {COLOR_SMALL_LABEL}; font-size: {FONT_SIZE_SMALL}px; padding: 0; margin: 0;"
+)
+STYLE_SAMPLE_RESULTS_HEADING = (
+    f"color: {COLOR_SMALL_LABEL}; font-size: {FONT_SIZE_SMALL}px; "
+    "font-weight: 600; padding: 0; margin: 0; background: transparent;"
+)
+STYLE_SAMPLE_RESULTS_LABEL = (
+    f"color: {COLOR_SMALL_LABEL}; font-size: {FONT_SIZE_HINT}px; "
+    "padding: 0; margin: 0; background: transparent;"
+)
+STYLE_SAMPLE_RESULTS_VALUE = (
+    f"color: {COLOR_SAMPLE_RESULT_VALUE}; font-size: {FONT_SIZE_HINT}px; "
+    "padding: 0; margin: 0; background: transparent;"
+)
+STYLE_METRIC_STATUS_CAPTION = (
+    f"color: {COLOR_SMALL_LABEL}; font-size: {FONT_SIZE_HINT}px; "
+    "padding: 0; margin: 0; background: transparent;"
+)
+STYLE_METRIC_STATUS_VALUE = (
+    f"color: {COLOR_CONTROL_TEXT}; font-size: {FONT_SIZE_HINT}px; "
+    "padding: 0; margin: 0; background: transparent;"
 )
 STYLE_MUTED_LABEL = f"color: {COLOR_HINT_MUTED}; font-size: {FONT_SIZE_HINT}px;"
 STYLE_EXPLORER_EMPTY_HINT = (
@@ -167,6 +192,17 @@ WORKBENCH_SPEED_ROW_SPACING = 6
 PLAYBACK_RETURN_ROW_HEIGHT = WORKBENCH_CONTROL_HEIGHT + 4
 EXPLORER_ROOT_ROW_HEIGHT = WORKBENCH_CONTROL_HEIGHT + 4
 TRACKING_FIELD_MIN_HEIGHT = 26
+INSPECTOR_NUMERIC_FIELD_WIDTH = 78
+INSPECTOR_SCROLLBAR_WIDTH = 7
+INSPECTOR_LEFT_MARGIN = 8
+INSPECTOR_RIGHT_MARGIN_BASE = 8
+INSPECTOR_RIGHT_CONTENT_INSET = 7
+INSPECTOR_RIGHT_MARGIN = INSPECTOR_RIGHT_MARGIN_BASE + INSPECTOR_RIGHT_CONTENT_INSET
+INSPECTOR_BOTTOM_MARGIN = 8
+SAMPLE_RESULTS_ROW_SPACING = 11
+SAMPLE_RESULTS_PAIR_SPACING = 0
+SAMPLE_RESULTS_LABEL_VALUE_SPACING = 12
+METRIC_STATUS_TOP_SPACING = 11
 
 ORIENT_PANEL_BUTTON_MIN_HEIGHT = 28
 ROI_HINT_STATUS_SPACING = 2
@@ -303,11 +339,26 @@ STYLE_WORKBENCH_VERTICAL_DIVIDER = (
     f"background-color: {COLOR_WORKSPACE_DIVIDER};"
     "border: none;"
 )
+# QSS min/max-height apply to the content box. Border and padding sit outside
+# that box, so a 24px content height plus the 1px border clips the bottom edge
+# when the button is held to WORKBENCH_CONTROL_HEIGHT, especially inside the
+# fixed-height action stack.
+WORKBENCH_ACTION_CONTENT_HEIGHT = (
+    WORKBENCH_CONTROL_HEIGHT - 2 - 2 * WORKBENCH_CONTROL_PADDING_V
+)
+_STYLE_WORKBENCH_ACTION_METRICS = (
+    f"border: 1px solid {COLOR_CONTROL_BORDER};"
+    f"border-radius: {WORKBENCH_CONTROL_RADIUS}px;"
+    f"padding: {WORKBENCH_CONTROL_PADDING_V}px {WORKBENCH_CONTROL_PADDING_H}px;"
+    f"font-size: {WORKBENCH_CONTROL_FONT_SIZE}px;"
+    f"min-height: {WORKBENCH_ACTION_CONTENT_HEIGHT}px;"
+    f"max-height: {WORKBENCH_ACTION_CONTENT_HEIGHT}px;"
+)
 STYLE_WORKBENCH_ACTION_BUTTON = (
     f"QPushButton#{WORKBENCH_ACTION_BUTTON_OBJECT_NAME} {{"
     f"  background-color: {COLOR_BUTTON_BACKGROUND};"
     f"  color: {COLOR_BUTTON_TEXT};"
-    f"{_STYLE_WORKBENCH_CONTROL_METRICS}"
+    f"{_STYLE_WORKBENCH_ACTION_METRICS}"
     "}"
     f"QPushButton#{WORKBENCH_ACTION_BUTTON_OBJECT_NAME}:hover {{"
     f"  background-color: {COLOR_BUTTON_BACKGROUND_HOVER};"
@@ -350,6 +401,21 @@ STYLE_WORKBENCH_PLAYBACK_BUTTON = (
     "}"
     f"QPushButton#{WORKBENCH_PLAYBACK_BUTTON_OBJECT_NAME}:focus {{"
     f"  border: 1px solid {COLOR_CONTROL_BORDER_FOCUS};"
+    "}"
+)
+CELL_BOUNDARY_SLIDER_OBJECT_NAME = "cellBoundarySlider"
+STYLE_CELL_BOUNDARY_SLIDER = (
+    f"QSlider#{CELL_BOUNDARY_SLIDER_OBJECT_NAME}::handle:horizontal {{"
+    "  background: #f2f2f2;"
+    "  border: 1px solid #d0d0d0;"
+    "  width: 8px;"
+    "  height: 8px;"
+    "  margin: -3px 0;"
+    "  border-radius: 0px;"
+    "}"
+    f"QSlider#{CELL_BOUNDARY_SLIDER_OBJECT_NAME}::handle:horizontal:disabled {{"
+    "  background: #6a6a6a;"
+    "  border: 1px solid #4a4a4a;"
     "}"
 )
 STYLE_WORKBENCH_PLAYBACK_SPEED_COMBO = (
@@ -441,12 +507,42 @@ STYLE_INSPECTOR_FIELD = (
     "QComboBox::down-arrow { width: 8px; height: 8px; }"
 )
 STYLE_INSPECTOR_SCROLL = (
-    f"QScrollArea {{"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} {{"
     f"  background-color: {COLOR_INSPECTOR_BACKGROUND};"
     "  border: none;"
     "}"
-    f"QScrollArea > QWidget > QWidget {{"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} > QWidget > QWidget {{"
     f"  background-color: {COLOR_INSPECTOR_BACKGROUND};"
+    "}"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} QScrollBar:vertical {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_TRACK};"
+    f"  width: {INSPECTOR_SCROLLBAR_WIDTH}px;"
+    "  margin: 0;"
+    "  border: none;"
+    "}"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} QScrollBar::handle:vertical {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_HANDLE};"
+    "  min-height: 24px;"
+    "  border-radius: 3px;"
+    "  margin: 1px;"
+    "}"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} QScrollBar::handle:vertical:hover {{"
+    f"  background: {COLOR_INSPECTOR_SCROLL_HANDLE_HOVER};"
+    "}"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} QScrollBar::add-line:vertical,"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} QScrollBar::sub-line:vertical {{"
+    "  height: 0px;"
+    "  width: 0px;"
+    "  background: none;"
+    "  border: none;"
+    "}"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} QScrollBar::add-page:vertical,"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} QScrollBar::sub-page:vertical {{"
+    "  background: none;"
+    "}"
+    f"QScrollArea#{INSPECTOR_SCROLL_OBJECT_NAME} QScrollBar:horizontal {{"
+    "  height: 0px;"
+    "  background: none;"
     "}"
 )
 
@@ -458,7 +554,7 @@ STYLE_METRIC_STATUS_PANEL = (
     "}"
 )
 METRIC_STATUS_INNER_SPACING = 6
-METRIC_STATUS_LABEL_SPACING = 2
+METRIC_STATUS_LABEL_SPACING = SAMPLE_RESULTS_ROW_SPACING
 
 TRACKING_RESULT_GROUP_PREFIX = "Sample Results"
 
@@ -484,6 +580,26 @@ def apply_small_secondary_style(label: QLabel) -> None:
 
 def apply_inspector_field_label_style(label: QLabel) -> None:
     label.setStyleSheet(STYLE_INSPECTOR_FIELD_LABEL)
+
+
+def apply_sample_results_heading_style(label: QLabel) -> None:
+    label.setStyleSheet(STYLE_SAMPLE_RESULTS_HEADING)
+
+
+def apply_sample_results_label_style(label: QLabel) -> None:
+    label.setStyleSheet(STYLE_SAMPLE_RESULTS_LABEL)
+
+
+def apply_sample_results_value_style(label: QLabel) -> None:
+    label.setStyleSheet(STYLE_SAMPLE_RESULTS_VALUE)
+
+
+def apply_metric_status_caption_style(label: QLabel) -> None:
+    label.setStyleSheet(STYLE_METRIC_STATUS_CAPTION)
+
+
+def apply_metric_status_value_style(label: QLabel) -> None:
+    label.setStyleSheet(STYLE_METRIC_STATUS_VALUE)
 
 
 def apply_muted_hint_style(label: QLabel) -> None:
@@ -601,9 +717,9 @@ def explorer_workspace_elide_width(
 
 
 def apply_explorer_tree_content_margins(layout) -> None:
-    """Nest the Explorer tree one level under the workspace root row."""
+    """Small side inset for the Explorer file tree."""
     layout.setContentsMargins(
-        EXPLORER_TREE_CONTENT_LEFT_PADDING,
+        EXPLORER_CONTENT_LEFT_PADDING,
         0,
         EXPLORER_CONTENT_PADDING,
         0,
@@ -763,17 +879,22 @@ def apply_inspector_field_style(widget: QWidget) -> None:
 
 
 def apply_inspector_scroll_style(scroll: QWidget) -> None:
+    scroll.setObjectName(INSPECTOR_SCROLL_OBJECT_NAME)
     scroll.setStyleSheet(STYLE_INSPECTOR_SCROLL)
 
 
+def apply_cell_boundary_slider_style(slider: QWidget) -> None:
+    """Light square handle for the cell-boundary slider only."""
+    slider.setObjectName(CELL_BOUNDARY_SLIDER_OBJECT_NAME)
+    slider.setStyleSheet(STYLE_CELL_BOUNDARY_SLIDER)
+
+
 def configure_workbench_action_mode_slot(slot: QStackedWidget) -> None:
-    """Fixed slot where Full Preview and Metric Analysis swap right-side controls."""
-    slot.setFixedSize(
-        WORKBENCH_ACTION_CONTROL_MIN_WIDTH,
-        WORKBENCH_CONTROL_HEIGHT,
-    )
+    """Slot where Full Preview and Metric Analysis swap the left inspector action."""
+    slot.setFixedHeight(WORKBENCH_CONTROL_HEIGHT)
+    slot.setMinimumWidth(0)
     slot.setSizePolicy(
-        QSizePolicy.Policy.Fixed,
+        QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Fixed,
     )
 

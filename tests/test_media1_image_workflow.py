@@ -140,7 +140,7 @@ class MediaReadinessTests(unittest.TestCase):
         )
         self.assertIn("F-actin Orientation (median)", text)
         self.assertNotIn("F-actin Orientation\n", text)
-        self.assertIn("42.5°", text)
+        self.assertIn("42.500°", text)
         self.assertNotIn("General Movement", text)
         self.assertNotIn("Optical Flow", text)
         self.assertNotIn("Acquisition Interval", text)

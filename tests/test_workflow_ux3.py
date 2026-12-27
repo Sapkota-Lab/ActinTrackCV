@@ -211,22 +211,26 @@ class PersistedOrientationOverlayTests(unittest.TestCase):
 
 
 class SampleResultsPlacementTests(unittest.TestCase):
-    def test_results_are_beside_canvas_not_in_setup_sidebar(self) -> None:
+    def test_results_are_in_the_inspector_not_in_setup_controls(self) -> None:
         layout = Path(__file__).resolve().parents[1].joinpath(
             "actintrack_app/gui_layout_builders.py"
         ).read_text(encoding="utf-8")
         setup = layout.split("def build_roi_preview_panel", 1)[1].split(
-            "def build_roi_workflow_strip", 1
+            "def build_metric_status_labels_row", 1
         )[0]
-        images = layout.split("def build_preview_images_panel", 1)[1].split(
+        inspector = layout.split("def build_right_inspector", 1)[1].split(
             "def build_sample_results_beside_canvas", 1
         )[0]
         results = layout.split("def build_sample_results_beside_canvas", 1)[1].split(
             "def build_roi_preview_panel", 1
         )[0]
+        images = layout.split("def build_preview_images_panel", 1)[1].split(
+            "def build_right_inspector", 1
+        )[0]
         self.assertIn("window.lbl_sample_results", results)
         self.assertNotIn("window.lbl_sample_results", setup)
-        self.assertIn("build_sample_results_beside_canvas(window)", images)
+        self.assertIn("build_sample_results_beside_canvas(window)", inspector)
+        self.assertNotIn("build_sample_results_beside_canvas(window)", images)
         self.assertIn("slider_cell_boundary", setup)
         self.assertIn("Select Nucleus", setup)
         self.assertIn("Acquisition Interval", layout)
@@ -250,7 +254,9 @@ class MetricAnalysisOrientationCheckboxTests(unittest.TestCase):
         section_block = layout.split("def build_metric_mode_selector_section", 1)[1].split(
             "def build_workbench_action_mode_slot", 1
         )[0]
-        self.assertIn("Display / Inspection Mode", section_block)
+        self.assertIn("Inspection Mode", section_block)
+        self.assertNotIn("Display / Inspection Mode", section_block)
+        self.assertNotIn("Show All Angles", section_block)
         self.assertIn('addItem("F-actin Orientation", "orientation")', create_block)
         self.assertNotIn("layout.addWidget(window.chk_show_orientation_overlay)", section_block)
 

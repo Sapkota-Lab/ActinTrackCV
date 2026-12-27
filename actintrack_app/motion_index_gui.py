@@ -504,7 +504,6 @@ def run_motion_index_for_sample(
     sample_id = str(sample.get("sample_id", ""))
     out_dir = get_processed_batch_dir(window._project_root, group, batch_name)
 
-    window._status("Running F-actin motion index…")
     QApplication.processEvents()
 
     starting_warning = ""
@@ -554,7 +553,6 @@ def run_motion_index_for_sample(
                 f"{result.track_preview_error}"
             )
 
-        window._status("F-actin motion index complete.")
         if hasattr(window, "update_tracking_result_panel"):
             window.update_tracking_result_panel(sample_id)
         dlg = MotionIndexCompleteDialog(
@@ -578,7 +576,6 @@ def run_motion_index_for_sample(
             "F-actin Motion Index Failed",
             str(exc),
         )
-        window._status("F-actin motion index failed.")
         if hasattr(window, "update_tracking_result_panel"):
             window.update_tracking_result_panel(sample_id)
         return None

@@ -61,7 +61,6 @@ class ExportNameCallbackTests(unittest.TestCase):
             MainWindow._on_export_name_edited(window)
         mock_set.assert_called_once_with(Path("/tmp/ws"), "S1", "CustomName")
         self.assertEqual(window._current_sample["final_export_name"], "CustomName")
-        window._status.assert_called()
 
     def test_on_export_name_edited_noop_without_sample(self) -> None:
         window = MainWindow.__new__(MainWindow)
@@ -102,10 +101,10 @@ class AnalysisWithoutNucleusTests(unittest.TestCase):
         )
         widget.refresh(report)
         self.assertFalse(widget.lbl_empty.isVisible())
-        gm_item = widget.tbl_sample_details.item(0, 3)
-        of_item = widget.tbl_sample_details.item(0, 4)
-        nuc_item = widget.tbl_sample_details.item(0, 5)
-        ori_item = widget.tbl_sample_details.item(0, 6)
+        gm_item = widget.tbl_sample_details.item(0, 4)
+        of_item = widget.tbl_sample_details.item(0, 6)
+        nuc_item = widget.tbl_sample_details.item(0, 8)
+        ori_item = widget.tbl_sample_details.item(0, 9)
         self.assertIsNotNone(gm_item)
         self.assertIn("0.12", gm_item.text())
         self.assertIn("0.08", of_item.text())
@@ -123,7 +122,6 @@ class AnalysisWithoutNucleusTests(unittest.TestCase):
         MainWindow.show_analysis_view(window)
         window._center_stack.setCurrentIndex.assert_called_with(1)
         window.refresh_analysis_view.assert_called_once()
-        window._status.assert_called()
 
     def test_result_panel_keeps_gm_when_optional_fields_missing(self) -> None:
         template = SampleTrackingResultView(

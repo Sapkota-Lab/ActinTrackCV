@@ -10,6 +10,7 @@ import numpy as np
 
 from actintrack_app.gui import MainWindow
 from actintrack_app.motion_index import MotionIndexParams, PointTrack
+from actintrack_app.preview_workflow import cropped_preview_analysis_from_orientation_image
 from actintrack_app.orientation import OrientationState, RectROI
 from actintrack_app.preview_workflow import CroppedPreviewAnalysis
 from actintrack_app.roi_workflow import RoiValidationResult
@@ -227,6 +228,74 @@ class RunMetricsUnchangedTests(unittest.TestCase):
         self.assertIn("_commit_tracking_result_for_sid", source)
         self.assertIn("_commit_optical_flow_result_for_sid", source)
 
+
+class ImageMetricAnalysisTests(unittest.TestCase):
+    def test_orientation_image_preview_keeps_run_and_nucleus(self) -> None:
+        frame = np.zeros((8, 8, 3), dtype=np.uint8)
+        analysis = cropped_preview_analysis_from_orientation_image(
+            frame,
+            {
+                "analysis_run_id": "orient-1",
+                "nucleus_reference": {"x_px": 3.0, "y_px": 4.0},
+            },
+        )
+        self.assertEqual(len(analysis.frames), 1)
+        self.assertIs(analysis.frames[0], frame)
+        self.assertEqual(analysis.analysis_run_id, "orient-1")
+        self.assertEqual(analysis.nucleus_reference_xy_px, (3.0, 4.0))
+        self.assertEqual(analysis.tracks, [])
+
+    def test_enter_image_metric_analysis_is_not_rejected_as_video(self) -> None:
+        tests = MetricAnalysisDisplayOnlyTests()
+        window = tests._stub_window()
+        tests._allow_metric_analysis(window)
+        window._current_sample = {
+            "sample_id": "S1",
+            "media_type": "image",
+            "stored_path": "raw/cg/cell.tif",
+        }
+        window._sample_has_persisted_metric_drafts = MagicMock(return_value=False)
+
+        with patch("actintrack_app.gui.is_supported_video_path", return_value=False):
+            ok = MainWindow.enter_metric_analysis_view_for_current_sample(window)
+
+        self.assertTrue(ok)
+        self.assertEqual(window._cropped_metric_mode, "orientation")
+        window._display_metric_analysis_view_for_current_sample.assert_called_once()
+
+    def test_image_preview_loads_persisted_orientation_without_tracking(self) -> None:
+        window = MetricAnalysisDisplayOnlyTests()._stub_window()
+        window._project_root = None
+        window._current_sample = {
+            "sample_id": "S1",
+            "media_type": "image",
+            "stored_path": "raw/cg/cell.png",
+        }
+        window._orientation = OrientationState()
+        window._read_draft_structural_orientation_payload = MagicMock(
+            return_value={
+                "has_valid_result": True,
+                "analysis_run_id": "orient-9",
+                "nucleus_reference": {"x_px": 2.0, "y_px": 6.0},
+            }
+        )
+        window._saved_scientific_valid_mask_for_sample = MagicMock(return_value=None)
+        frame = np.zeros((12, 10, 3), dtype=np.uint8)
+
+        with patch(
+            "actintrack_app.gui.load_cropped_frame_from_image",
+            return_value=frame,
+        ) as load_image:
+            analysis = MainWindow._resolve_metric_preview_analysis_for_sample(
+                window, "S1"
+            )
+
+        load_image.assert_called_once()
+        self.assertIsNotNone(analysis)
+        assert analysis is not None
+        self.assertEqual(len(analysis.frames), 1)
+        self.assertEqual(analysis.analysis_run_id, "orient-9")
+        self.assertEqual(analysis.nucleus_reference_xy_px, (2.0, 6.0))
 
 if __name__ == "__main__":
     unittest.main()

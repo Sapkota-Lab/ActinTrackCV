@@ -144,9 +144,7 @@ class WorkflowSnapshot:
             if self.has_nucleus:
                 return "Ready — click Run Metrics."
             return "Ready — click Run Metrics (nucleus optional for Toward Nucleus)."
-        if caps.is_image:
-            return "Metrics current. Open Metric Analysis for orientation detail."
-        return "Metrics current. Open Metric Analysis for detail, or switch samples."
+        return ""
 
 
 def nucleus_requires_alignment_review(
@@ -257,6 +255,134 @@ def snapshot_from_live_inputs(inputs: WorkbenchLiveInputs) -> WorkflowSnapshot:
     )
 
 
+SAMPLE_RESULTS_HEADING = "SAMPLE RESULTS"
+SAMPLE_RESULT_DECIMALS = 3
+SAMPLE_RESULT_MISSING = "—"
+SAMPLE_RESULTS_STALE_NOTE = "Outdated — run Metrics again"
+
+
+def format_sample_result_number(value: float) -> str:
+    """Visible Sample Results measurement text with fixed three-decimal precision."""
+    return f"{float(value):.{SAMPLE_RESULT_DECIMALS}f}"
+
+
+def format_sample_result_px(value: Optional[float]) -> str:
+    if value is None:
+        return SAMPLE_RESULT_MISSING
+    return f"{format_sample_result_number(value)} px/frame"
+
+
+def format_sample_result_um_s(value: Optional[float]) -> str:
+    if value is None:
+        return SAMPLE_RESULT_MISSING
+    return f"{format_sample_result_number(value)} µm/s"
+
+
+def format_sample_result_degrees(value: Optional[float]) -> str:
+    if value is None:
+        return SAMPLE_RESULT_MISSING
+    return f"{format_sample_result_number(value)}°"
+
+
+@dataclass(frozen=True)
+class SampleResultDisplayRow:
+    """One Sample Results metric: label, primary value, optional secondary unit."""
+
+    label: str
+    primary: str
+    secondary: str = ""
+    note: str = ""
+
+
+def format_sample_results_placeholder(detail: str) -> str:
+    """Sample Results text for states that do not yet have metric values."""
+    return f"{SAMPLE_RESULTS_HEADING}\n\n{detail}"
+
+
+def build_sample_result_rows(
+    *,
+    sparse_px: Optional[float],
+    sparse_um_s: Optional[float],
+    of_px: Optional[float],
+    of_um_s: Optional[float],
+    toward_nucleus_um_s: Optional[float],
+    orientation_deg: Optional[float],
+    tracks_used: Optional[int],
+    tracks_requested: Optional[int],
+    timing_label: str,
+    timing_confirmed: bool,
+    has_nucleus: bool = True,
+    media_type: SampleMediaType | str = SampleMediaType.VIDEO,
+    toward_nucleus_px: Optional[float] = None,
+) -> tuple[SampleResultDisplayRow, ...]:
+    """Structured Sample Results rows from persisted display values."""
+    caps = capabilities_for(_coerce_media_type(media_type))
+    rows: list[SampleResultDisplayRow] = []
+
+    if caps.supports_general_movement:
+        note = (
+            "Timing unconfirmed"
+            if sparse_um_s is not None and not timing_confirmed
+            else ""
+        )
+        rows.append(
+            SampleResultDisplayRow(
+                "General Movement",
+                format_sample_result_px(sparse_px),
+                format_sample_result_um_s(sparse_um_s),
+                note,
+            )
+        )
+    if caps.supports_optical_flow:
+        note = (
+            "Timing unconfirmed"
+            if of_um_s is not None and not timing_confirmed
+            else ""
+        )
+        rows.append(
+            SampleResultDisplayRow(
+                "Optical Flow",
+                format_sample_result_px(of_px),
+                format_sample_result_um_s(of_um_s),
+                note,
+            )
+        )
+    if caps.supports_toward_nucleus:
+        secondary = ""
+        note = ""
+        if not has_nucleus:
+            primary = "Nucleus required"
+        elif toward_nucleus_um_s is None and toward_nucleus_px is None:
+            primary = SAMPLE_RESULT_MISSING
+        else:
+            primary = format_sample_result_px(toward_nucleus_px)
+            secondary = format_sample_result_um_s(toward_nucleus_um_s)
+            if toward_nucleus_um_s is not None and not timing_confirmed:
+                note = "Timing unconfirmed"
+        rows.append(
+            SampleResultDisplayRow("Toward Nucleus", primary, secondary, note)
+        )
+    if caps.supports_orientation:
+        if not has_nucleus:
+            primary = "Nucleus required"
+        else:
+            primary = format_sample_result_degrees(orientation_deg)
+        rows.append(SampleResultDisplayRow("F-actin Orientation (median)", primary))
+    if caps.supports_general_movement:
+        if tracks_used is None:
+            tracks_text = SAMPLE_RESULT_MISSING
+        elif tracks_requested is not None and tracks_requested > tracks_used:
+            tracks_text = f"{tracks_used} valid / {tracks_requested} requested"
+        else:
+            tracks_text = f"{tracks_used} valid"
+        rows.append(SampleResultDisplayRow("Tracks", tracks_text))
+    if caps.requires_video_timing:
+        rows.append(
+            SampleResultDisplayRow("Acquisition Interval", timing_label or SAMPLE_RESULT_MISSING)
+        )
+    return tuple(rows)
+
+
 def format_sample_results_summary(
     *,
     sparse_px: Optional[float],
@@ -272,77 +398,32 @@ def format_sample_results_summary(
     stale: bool = False,
     has_nucleus: bool = True,
     media_type: SampleMediaType | str = SampleMediaType.VIDEO,
+    toward_nucleus_px: Optional[float] = None,
 ) -> str:
     """Concise Workbench Sample Results text from persisted display values."""
-    caps = capabilities_for(_coerce_media_type(media_type))
-
-    def _px(value: Optional[float]) -> str:
-        if value is None:
-            return "—"
-        return f"{float(value):.2f} px/frame"
-
-    def _um(value: Optional[float]) -> str:
-        if value is None:
-            return "—"
-        return f"{float(value):.2f} µm/s"
-
-    lines = ["SAMPLE RESULTS"]
+    lines = [SAMPLE_RESULTS_HEADING]
     if stale:
-        lines.append("Outdated — run Metrics again")
-
-    if caps.supports_general_movement:
-        lines.extend(
-            [
-                "",
-                "General Movement",
-                _px(sparse_px),
-                _um(sparse_um_s),
-            ]
-        )
-        if sparse_um_s is not None and not timing_confirmed:
-            lines.append("Timing unconfirmed")
-    if caps.supports_optical_flow:
-        lines.extend(
-            [
-                "",
-                "Optical Flow",
-                _px(of_px),
-                _um(of_um_s),
-            ]
-        )
-        if of_um_s is not None and not timing_confirmed:
-            lines.append("Timing unconfirmed")
-    if caps.supports_toward_nucleus:
-        lines.append("")
-        lines.append("Toward Nucleus")
-        if not has_nucleus:
-            lines.append("Nucleus required")
-        else:
-            lines.append(
-                _um(toward_nucleus_um_s) if toward_nucleus_um_s is not None else "—"
-            )
-    if caps.supports_orientation:
-        lines.append("")
-        lines.append("F-actin Orientation (median)")
-        if not has_nucleus:
-            lines.append("Nucleus required")
-        elif orientation_deg is None:
-            lines.append("—")
-        else:
-            lines.append(f"{float(orientation_deg):.1f}°")
-    if caps.supports_general_movement:
-        lines.append("")
-        lines.append("Tracks")
-        if tracks_used is None:
-            lines.append("—")
-        elif tracks_requested is not None and tracks_requested > tracks_used:
-            lines.append(f"{tracks_used} valid / {tracks_requested} requested")
-        else:
-            lines.append(f"{tracks_used} valid")
-    if caps.requires_video_timing:
-        lines.append("")
-        lines.append("Acquisition Interval")
-        lines.append(timing_label or "—")
+        lines.append(SAMPLE_RESULTS_STALE_NOTE)
+    for row in build_sample_result_rows(
+        sparse_px=sparse_px,
+        sparse_um_s=sparse_um_s,
+        of_px=of_px,
+        of_um_s=of_um_s,
+        toward_nucleus_um_s=toward_nucleus_um_s,
+        orientation_deg=orientation_deg,
+        tracks_used=tracks_used,
+        tracks_requested=tracks_requested,
+        timing_label=timing_label,
+        timing_confirmed=timing_confirmed,
+        has_nucleus=has_nucleus,
+        media_type=media_type,
+        toward_nucleus_px=toward_nucleus_px,
+    ):
+        lines.extend(["", row.label, row.primary])
+        if row.secondary:
+            lines.append(row.secondary)
+        if row.note:
+            lines.append(row.note)
     return "\n".join(lines)
 
 

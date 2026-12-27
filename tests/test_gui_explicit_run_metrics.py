@@ -210,7 +210,6 @@ class RunMetricsButtonTests(unittest.TestCase):
 
         self.assertEqual(result, "unavailable")
         window._compute_metrics_for_sample.assert_not_called()
-        window._status.assert_called_once()
         window._update_metric_freshness_label.assert_called_once()
 
     def test_run_metrics_computes_current_sample_only(self) -> None:

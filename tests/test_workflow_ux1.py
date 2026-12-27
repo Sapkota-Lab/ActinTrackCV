@@ -181,9 +181,9 @@ class SampleResultsFormattingTests(unittest.TestCase):
             stale=False,
         )
         self.assertIn("SAMPLE RESULTS", text)
-        self.assertIn("8.18 px/frame", text)
-        self.assertIn("13.00 µm/s", text)
-        self.assertIn("4.52 px/frame", text)
+        self.assertIn("8.180 px/frame", text)
+        self.assertIn("13.000 µm/s", text)
+        self.assertIn("4.520 px/frame", text)
         self.assertIn("Toward Nucleus", text)
         self.assertNotIn("F-actin Orientation", text)
         self.assertNotIn("33.5°", text)

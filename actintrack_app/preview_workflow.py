@@ -350,6 +350,43 @@ def cropped_preview_analysis_from_draft(
     )
 
 
+def cropped_preview_analysis_from_orientation_image(
+    frame: np.ndarray,
+    orientation_draft: dict[str, Any],
+) -> CroppedPreviewAnalysis:
+    """Build a one-frame Metric Analysis preview from a persisted image orientation run.
+
+    Display only. Does not recompute angles.
+    """
+    nucleus_xy_px: tuple[float, float] | None = None
+    nucleus_payload = orientation_draft.get("nucleus_reference")
+    if isinstance(nucleus_payload, dict):
+        try:
+            nucleus_xy_px = (
+                float(nucleus_payload["x_px"]),
+                float(nucleus_payload["y_px"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            nucleus_xy_px = None
+    run_id = str(
+        orientation_draft.get("analysis_run_id")
+        or orientation_draft.get("analysis_timestamp_utc")
+        or ""
+    )
+    return CroppedPreviewAnalysis(
+        frames=[frame],
+        tracks=[],
+        starting_points=[],
+        downward_velocity_index_um_per_s=0.0,
+        general_movement_index_um_per_s=0.0,
+        num_tracks_with_valid_steps=0,
+        total_valid_steps=0,
+        mean_track_length_frames=0.0,
+        nucleus_reference_xy_px=nucleus_xy_px,
+        analysis_run_id=run_id,
+    )
+
+
 def cropped_preview_analysis_from_frames(
     frames: list[np.ndarray],
 ) -> CroppedPreviewAnalysis:

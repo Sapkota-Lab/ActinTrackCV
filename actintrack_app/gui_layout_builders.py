@@ -34,41 +34,51 @@ from PyQt6.QtWidgets import (
 from actintrack_app.analysis_view import AnalysisViewWidget
 from actintrack_app.explorer_tree import ExplorerTreeWidget
 from actintrack_app.gui_canvas import ImageCanvas
+from actintrack_app.gui_window_chrome import sync_sidebar_safe_area
 from actintrack_app.gui_styles import (
     CONTROL_ROW_SPACING,
     METRIC_STATUS_LABEL_SPACING,
+    METRIC_STATUS_TOP_SPACING,
     PANEL_MARGIN,
     PANEL_SECTION_SPACING,
     PLAYBACK_FRAME_LABEL_MIN_WIDTH,
     PLAYBACK_RETURN_ROW_HEIGHT,
     PLAYBACK_SLIDER_MIN_WIDTH,
     PLAYBACK_SPEED_COMBO_MIN_WIDTH,
-    PREVIEW_CONTROLS_DIVIDER_TOP_SPACING,
     ROI_HINT_STATUS_SPACING,
     SIDE_PANEL_FIELD_GROUP_SPACING,
     SIDE_PANEL_FORM_SPACING,
     SIDE_PANEL_LABEL_CONTROL_GAP,
     SIDE_PANEL_SECTION_SPACING,
-    STYLE_CHECKBOX_COMPACT,
     STYLE_WORKBENCH_CHECKBOX,
-    STYLE_INSPECTOR_SCROLL,
     STYLE_PREVIEW_CONTROLS_DIVIDER,
     STYLE_WORKBENCH_VERTICAL_DIVIDER,
     TRACKING_FIELD_MIN_HEIGHT,
+    INSPECTOR_BOTTOM_MARGIN,
+    INSPECTOR_LEFT_MARGIN,
+    INSPECTOR_NUMERIC_FIELD_WIDTH,
+    INSPECTOR_RIGHT_CONTENT_INSET,
+    INSPECTOR_RIGHT_MARGIN,
     WORKBENCH_SPEED_ROW_SPACING,
     apply_explorer_empty_hint_style,
     apply_explorer_panel_margins,
     apply_explorer_tree_content_margins,
     apply_explorer_panel_style,
-    apply_explorer_root_row_margins,
-    configure_explorer_root_path_label,
-    configure_explorer_root_row,
     configure_explorer_tree_host,
     apply_hint_style,
+    apply_cell_boundary_slider_style,
     apply_inspector_field_label_style,
     apply_inspector_field_style,
     apply_inspector_scroll_style,
     apply_inspector_panel_style,
+    apply_metric_status_caption_style,
+    apply_metric_status_value_style,
+    SAMPLE_RESULTS_LABEL_VALUE_SPACING,
+    SAMPLE_RESULTS_PAIR_SPACING,
+    SAMPLE_RESULTS_ROW_SPACING,
+    apply_sample_results_heading_style,
+    apply_sample_results_label_style,
+    apply_sample_results_value_style,
     apply_main_splitter_style,
     apply_muted_hint_style,
     apply_panel_margins,
@@ -92,6 +102,12 @@ from actintrack_app.motion_index import (
 from actintrack_app.optical_flow_motion_index import OpticalFlowSettings
 from actintrack_app.optical_flow_overlay import OpticalFlowVisualizationSettings
 from actintrack_app.qt_spin_boxes import NoWheelDoubleSpinBox, NoWheelSpinBox
+from actintrack_app.metric_display import METRIC_STATUS_CAPTION
+from actintrack_app.workflow_state import (
+    SAMPLE_RESULTS_HEADING,
+    SAMPLE_RESULTS_STALE_NOTE,
+    SampleResultDisplayRow,
+)
 
 if TYPE_CHECKING:
     from actintrack_app.gui import MainWindow
@@ -104,7 +120,8 @@ PLAYBACK_SPEED_OPTIONS = ("0.25×", "0.5×", "1×", "1.5×", "2×")
 METRIC_ANALYSIS_VIEW_LABEL = "Metric Analysis"
 ROI_PREVIEW_PANEL_OBJECT_NAME = "roiPreviewPanel"
 ROI_PREVIEW_PANEL_MIN_WIDTH = 180
-ROI_PREVIEW_PANEL_MAX_WIDTH = 280
+ROI_PREVIEW_PANEL_BASE_WIDTH = 340
+ROI_PREVIEW_PANEL_MAX_WIDTH = ROI_PREVIEW_PANEL_BASE_WIDTH + INSPECTOR_RIGHT_CONTENT_INSET
 SAMPLE_RESULTS_PANEL_MIN_WIDTH = 168
 SAMPLE_RESULTS_PANEL_MAX_WIDTH = 220
 ROI_PREVIEW_CANVAS_MIN_WIDTH = 160
@@ -141,20 +158,29 @@ def sanitize_main_splitter_sizes(
     return [left, right]
 
 
-def configure_workbench_adjacent_panel(host: QWidget) -> None:
-    """Fixed-width side panel shell shared by ROI preview and metric settings."""
+def configure_workbench_adjacent_panel(host: QWidget, *, pin_width: bool = True) -> None:
+    """Inspector shell shared by the right column and its pages.
+
+    Only the outer inspector pins its width. Nested pages expand inside it.
+    """
     apply_inspector_panel_style(host)
-    host.setFixedWidth(ROI_PREVIEW_PANEL_MAX_WIDTH)
-    host.setMinimumWidth(ROI_PREVIEW_PANEL_MIN_WIDTH)
-    host.setMaximumWidth(ROI_PREVIEW_PANEL_MAX_WIDTH)
+    if pin_width:
+        host.setFixedWidth(ROI_PREVIEW_PANEL_MAX_WIDTH)
+        host.setMinimumWidth(ROI_PREVIEW_PANEL_MIN_WIDTH)
+        host.setMaximumWidth(ROI_PREVIEW_PANEL_MAX_WIDTH)
+        host.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Expanding,
+        )
+        return
     host.setSizePolicy(
-        QSizePolicy.Policy.Fixed,
+        QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Expanding,
     )
 
 
 def configure_workbench_adjacent_panel_stack(stack: QStackedWidget) -> None:
-    configure_workbench_adjacent_panel(stack)
+    configure_workbench_adjacent_panel(stack, pin_width=False)
 
 
 def configure_orient_roi_control(widget: QWidget) -> None:
@@ -166,7 +192,21 @@ def configure_orient_roi_control(widget: QWidget) -> None:
         widget.setMaximumWidth(72)
 
 
-def configure_tracking_field(widget: QWidget, *, full_column: bool = False) -> None:
+def configure_tracking_field(
+    widget: QWidget,
+    *,
+    full_column: bool = False,
+    compact_numeric: bool = False,
+) -> None:
+    if compact_numeric:
+        widget.setFixedWidth(INSPECTOR_NUMERIC_FIELD_WIDTH)
+        widget.setMinimumHeight(TRACKING_FIELD_MIN_HEIGHT)
+        apply_inspector_field_style(widget)
+        widget.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
+        return
     if full_column:
         widget.setMinimumWidth(0)
         widget.setMinimumHeight(TRACKING_FIELD_MIN_HEIGHT)
@@ -188,13 +228,29 @@ def add_tracking_setting_row(
     tooltip: str,
     *,
     compact: bool = False,
+    inline_numeric: bool = False,
 ) -> None:
     label = QLabel(label_text)
     label.setWordWrap(True)
-    if compact:
+    label.setSizePolicy(
+        QSizePolicy.Policy.Preferred,
+        QSizePolicy.Policy.Maximum,
+    )
+    if compact or inline_numeric:
         apply_inspector_field_label_style(label)
     label.setToolTip(tooltip)
     widget.setToolTip(tooltip)
+    if inline_numeric:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.addWidget(label, stretch=1)
+        row.addWidget(
+            widget,
+            alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        layout.addLayout(row)
+        return
     layout.addWidget(label)
     if compact:
         layout.addSpacing(SIDE_PANEL_LABEL_CONTROL_GAP)
@@ -206,6 +262,7 @@ def build_workbench_side_panel_scroll(content: QWidget) -> QScrollArea:
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setSizePolicy(
         QSizePolicy.Policy.Expanding,
@@ -254,8 +311,102 @@ def build_inspector_fields_section(
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(SIDE_PANEL_FIELD_GROUP_SPACING)
     for label_text, widget, tooltip in rows:
-        add_tracking_setting_row(layout, label_text, widget, tooltip, compact=True)
+        inline_numeric = isinstance(widget, (QSpinBox, QDoubleSpinBox))
+        if inline_numeric:
+            configure_tracking_field(widget, compact_numeric=True)
+        add_tracking_setting_row(
+            layout,
+            label_text,
+            widget,
+            tooltip,
+            compact=True,
+            inline_numeric=inline_numeric,
+        )
     return section
+
+
+def _clear_layout(layout: QVBoxLayout) -> None:
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        child = item.layout()
+        if child is not None:
+            _clear_layout(child)  # type: ignore[arg-type]
+
+
+def populate_sample_results_rows(
+    window: MainWindow,
+    rows: tuple[SampleResultDisplayRow, ...] | list[SampleResultDisplayRow],
+    *,
+    detail: str = "",
+    stale: bool = False,
+) -> None:
+    """Render compact Sample Results rows in the inspector."""
+    window.lbl_sample_results.setText(SAMPLE_RESULTS_HEADING)
+    stale_label = window.__dict__.get("lbl_sample_results_stale")
+    if stale_label is not None:
+        stale_label.setVisible(bool(stale))
+        stale_label.setText(SAMPLE_RESULTS_STALE_NOTE if stale else "")
+    detail_label = window.__dict__.get("lbl_sample_results_detail")
+    rows_host = window.__dict__.get("_sample_results_rows_host")
+    rows_layout = window.__dict__.get("_sample_results_rows_layout")
+    if detail_label is not None:
+        detail_label.setVisible(bool(detail) and not rows)
+        detail_label.setText(detail)
+    if rows_host is None or rows_layout is None:
+        return
+    _clear_layout(rows_layout)
+    rows_host.setVisible(bool(rows))
+    for row in rows:
+        host = QWidget()
+        host_layout = QVBoxLayout(host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.setSpacing(SAMPLE_RESULTS_PAIR_SPACING)
+        line = QHBoxLayout()
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(SAMPLE_RESULTS_LABEL_VALUE_SPACING)
+        label = QLabel(row.label)
+        label.setWordWrap(True)
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        label.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Maximum,
+        )
+        apply_sample_results_label_style(label)
+        values = QWidget()
+        values_layout = QVBoxLayout(values)
+        values_layout.setContentsMargins(0, 0, 0, 0)
+        values_layout.setSpacing(SAMPLE_RESULTS_PAIR_SPACING)
+        primary = QLabel(row.primary)
+        primary.setWordWrap(True)
+        primary.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        primary.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Maximum,
+        )
+        apply_sample_results_value_style(primary)
+        values_layout.addWidget(primary)
+        if row.secondary:
+            secondary = QLabel(row.secondary)
+            secondary.setWordWrap(True)
+            secondary.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
+            )
+            apply_sample_results_value_style(secondary)
+            values_layout.addWidget(secondary)
+        line.addWidget(label, stretch=1)
+        line.addWidget(values, stretch=0)
+        host_layout.addLayout(line)
+        if row.note:
+            note = QLabel(row.note)
+            note.setWordWrap(True)
+            apply_muted_hint_style(note)
+            host_layout.addWidget(note)
+        rows_layout.addWidget(host)
 
 
 def assemble_playback_controls_layout(
@@ -268,14 +419,23 @@ def assemble_playback_controls_layout(
     speed_row_before_stretch: tuple[QWidget, ...] = (),
     speed_row_after_stretch: tuple[QWidget, ...] = (),
     footer_row_after_stretch: tuple[QWidget, ...] = (),
+    compact_bar: bool = False,
 ) -> QVBoxLayout:
     """Shared playback layout for full-sample and Metric Analysis preview."""
     layout = QVBoxLayout()
     layout.setSpacing(CONTROL_ROW_SPACING)
     transport_row = QHBoxLayout()
+    transport_row.setSpacing(WORKBENCH_SPEED_ROW_SPACING)
     transport_row.addWidget(play_button)
     transport_row.addWidget(frame_label)
     transport_row.addWidget(frame_slider, stretch=1)
+    if compact_bar:
+        transport_row.addWidget(speed_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+        transport_row.addWidget(speed_combo, alignment=Qt.AlignmentFlag.AlignVCenter)
+        for widget in (*speed_row_before_stretch, *speed_row_after_stretch):
+            transport_row.addWidget(widget, alignment=Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(transport_row)
+        return layout
     speed_row = QHBoxLayout()
     speed_row.setSpacing(WORKBENCH_SPEED_ROW_SPACING)
     row_align = Qt.AlignmentFlag.AlignVCenter
@@ -350,6 +510,16 @@ def build_main_workspace(window: MainWindow) -> None:
     splitter = QSplitter(Qt.Orientation.Horizontal)
     window._left_sidebar = build_left_sidebar(window)
     splitter.addWidget(window._left_sidebar)
+    workspace = QWidget()
+    workspace.setObjectName("workspaceColumn")
+    workspace.setAutoFillBackground(True)
+    workspace.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Expanding,
+    )
+    workspace_layout = QVBoxLayout(workspace)
+    workspace_layout.setContentsMargins(0, 0, 0, 0)
+    workspace_layout.setSpacing(0)
     window._preview_page = build_center_preview_page(window)
     preview_page = window._preview_page
     window._analysis_view = AnalysisViewWidget()
@@ -359,8 +529,12 @@ def build_main_workspace(window: MainWindow) -> None:
         QSizePolicy.Policy.Expanding,
     )
     window._center_stack.addWidget(preview_page)
-    window._center_stack.addWidget(build_analysis_page(window))
-    splitter.addWidget(window._center_stack)
+    analysis_page = build_analysis_page(window)
+    window._analysis_page = analysis_page
+    window._center_stack.addWidget(analysis_page)
+    workspace_layout.addWidget(window._center_stack, stretch=1)
+    window._workspace_column = workspace
+    splitter.addWidget(workspace)
     splitter.setStretchFactor(0, 0)
     splitter.setStretchFactor(1, 1)
     splitter.setCollapsible(0, False)
@@ -374,8 +548,8 @@ def build_main_workspace(window: MainWindow) -> None:
     )
     splitter.splitterMoved.connect(window._update_workspace_label)
     window._main_splitter = splitter
-    layout.addWidget(splitter)
-    window.setStatusBar(QStatusBar())
+    layout.addWidget(splitter, stretch=1)
+    sync_sidebar_safe_area(window)
 
 
 def build_left_sidebar(window: MainWindow) -> QWidget:
@@ -394,26 +568,18 @@ def build_left_sidebar(window: MainWindow) -> QWidget:
     return panel
 
 
-def build_explorer_root_row(window: MainWindow) -> QWidget:
-    """Quiet workspace location row at the top of the Explorer file manager."""
-    row = QWidget()
-    configure_explorer_root_row(row)
-    layout = QHBoxLayout(row)
-    apply_explorer_root_row_margins(layout)
-    window.lbl_workspace = QLabel("—")
-    configure_explorer_root_path_label(window.lbl_workspace)
-    layout.addWidget(window.lbl_workspace, stretch=1)
-    return row
-
-
 def build_explorer_tree_host(window: MainWindow) -> QWidget:
-    """Unified Explorer tree surface: workspace root row plus sample tree."""
+    """Explorer file tree, aligned with the other workspace panels."""
     host = QWidget()
     configure_explorer_tree_host(host)
+    window._explorer_tree_host = host
     layout = QVBoxLayout(host)
     apply_explorer_panel_margins(layout)
+    layout.setContentsMargins(0, PANEL_MARGIN, 0, 0)
     layout.setSpacing(0)
-    layout.addWidget(build_explorer_root_row(window))
+    # Retained for the existing workspace-label update; not shown in the panel.
+    window.lbl_workspace = QLabel(host)
+    window.lbl_workspace.hide()
     window.lbl_explorer_empty = QLabel("Create a Condition Group to begin.")
     window.lbl_explorer_empty.setObjectName("explorerEmptyHint")
     window.lbl_explorer_empty.setWordWrap(True)
@@ -476,7 +642,7 @@ def create_metric_mode_widgets(window: MainWindow) -> None:
     window.combo_metric_mode.addItem("Optical Flow", "optical_flow")
     window.combo_metric_mode.addItem("F-actin Orientation", "orientation")
     window.combo_metric_mode.setToolTip(
-        "Display / Inspection Mode: Template Tracking and Optical Flow are "
+        "Inspection Mode: Template Tracking and Optical Flow are "
         "motion analyses; F-actin Orientation is structural (persisted R7)."
     )
     apply_workbench_settings_combo(window.combo_metric_mode)
@@ -490,10 +656,14 @@ def build_metric_mode_selector_section(window: MainWindow) -> QWidget:
     """Inspection-mode selector pinned above metric settings."""
     create_metric_mode_widgets(window)
     section = QWidget()
+    section.setSizePolicy(
+        QSizePolicy.Policy.Preferred,
+        QSizePolicy.Policy.Maximum,
+    )
     layout = QVBoxLayout(section)
     apply_side_panel_inner_margins(layout)
     layout.setSpacing(SIDE_PANEL_LABEL_CONTROL_GAP)
-    label = QLabel("Display / Inspection Mode")
+    label = QLabel("Inspection Mode")
     label.setWordWrap(True)
     apply_inspector_field_label_style(label)
     label.setToolTip(window.combo_metric_mode.toolTip())
@@ -532,12 +702,8 @@ def build_center_preview_page(window: MainWindow) -> QWidget:
         QSizePolicy.Policy.Expanding,
     )
     center_layout = QVBoxLayout(preview_page)
-    center_layout.setContentsMargins(
-        PANEL_MARGIN,
-        PANEL_MARGIN,
-        PANEL_MARGIN,
-        0,
-    )
+    center_layout.setContentsMargins(0, 0, 0, 0)
+    center_layout.setSpacing(0)
     center_layout.addWidget(build_preview_workspace_host(window), stretch=1)
 
     window._hidden_preview_mode_host = build_hidden_preview_mode_banner(window)
@@ -552,7 +718,7 @@ def build_center_preview_page(window: MainWindow) -> QWidget:
 
 
 def build_preview_workspace_host(window: MainWindow) -> QWidget:
-    """Preview images plus status and playback controls."""
+    """Image workspace and the unified right inspector."""
     host = QWidget()
     host.setSizePolicy(
         QSizePolicy.Policy.Expanding,
@@ -560,21 +726,14 @@ def build_preview_workspace_host(window: MainWindow) -> QWidget:
     )
     layout = QVBoxLayout(host)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(CONTROL_ROW_SPACING)
-
+    layout.setSpacing(0)
     layout.addWidget(build_preview_images_panel(window), stretch=1)
-    layout.addSpacing(PREVIEW_CONTROLS_DIVIDER_TOP_SPACING)
-    layout.addWidget(build_preview_controls_divider())
-    build_roi_workflow_strip(window, layout)
-    build_metric_status_labels_row(window, layout)
-    build_sample_playback_controls(window, layout)
-
     window._preview_workspace_host = host
     return host
 
 
 def build_preview_images_panel(window: MainWindow) -> QWidget:
-    """Hero microscope canvas and ROI preview side by side."""
+    """Microscope canvas, playback strip, and the right inspector."""
     panel = QWidget()
     apply_workspace_preview_panel_style(panel)
     panel.setSizePolicy(
@@ -585,15 +744,46 @@ def build_preview_images_panel(window: MainWindow) -> QWidget:
     images_layout.setContentsMargins(0, 0, 0, 0)
     images_layout.setSpacing(0)
 
+    window._image_column = QWidget()
+    apply_workspace_preview_panel_style(window._image_column)
+    window._image_column.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Expanding,
+    )
+    image_layout = QVBoxLayout(window._image_column)
+    image_layout.setContentsMargins(0, 0, 0, 0)
+    image_layout.setSpacing(0)
     window.canvas = ImageCanvas(window)
     window.canvas.setSizePolicy(
         QSizePolicy.Policy.Expanding,
         QSizePolicy.Policy.Expanding,
     )
-    images_layout.addWidget(window.canvas, stretch=1)
+    image_layout.addWidget(window.canvas, stretch=1)
+    build_sample_playback_controls(window, image_layout)
+    images_layout.addWidget(window._image_column, stretch=1)
     images_layout.addWidget(build_workbench_vertical_divider())
-    images_layout.addWidget(build_sample_results_beside_canvas(window))
-    images_layout.addWidget(build_workbench_vertical_divider())
+    images_layout.addWidget(build_right_inspector(window))
+
+    window._preview_images_panel = panel
+    window._image_workspace_row = panel
+    return panel
+
+
+def build_right_inspector(window: MainWindow) -> QWidget:
+    """Sample Results, the view's controls, and the view's actions."""
+    host = QWidget()
+    configure_workbench_adjacent_panel(host)
+    layout = QVBoxLayout(host)
+    layout.setContentsMargins(
+        INSPECTOR_LEFT_MARGIN,
+        METRIC_STATUS_TOP_SPACING,
+        INSPECTOR_RIGHT_MARGIN,
+        INSPECTOR_BOTTOM_MARGIN,
+    )
+    layout.setSpacing(8)
+    build_metric_status_labels_row(window, layout)
+    layout.addWidget(build_sample_results_beside_canvas(window))
+    layout.addWidget(build_preview_controls_divider())
 
     window._roi_preview_host = build_roi_preview_panel(window)
     window._metric_settings_host = build_metric_settings_host(window)
@@ -601,42 +791,65 @@ def build_preview_images_panel(window: MainWindow) -> QWidget:
     configure_workbench_adjacent_panel_stack(window._adjacent_panel_stack)
     window._adjacent_panel_stack.addWidget(window._roi_preview_host)
     window._adjacent_panel_stack.addWidget(window._metric_settings_host)
-    images_layout.addWidget(window._adjacent_panel_stack)
-
-    window._preview_images_panel = panel
-    window._image_workspace_row = panel
-    return panel
+    layout.addWidget(window._adjacent_panel_stack, stretch=1)
+    layout.addWidget(build_inspector_actions(window))
+    window._inspector_host = host
+    return host
 
 
 def build_sample_results_beside_canvas(window: MainWindow) -> QWidget:
-    """Current-sample results in the dark column immediately right of the video."""
+    """Scientific results at the top of the right inspector."""
     host = QWidget()
-    apply_inspector_panel_style(host)
-    host.setMinimumWidth(SAMPLE_RESULTS_PANEL_MIN_WIDTH)
-    host.setMaximumWidth(SAMPLE_RESULTS_PANEL_MAX_WIDTH)
     host.setSizePolicy(
-        QSizePolicy.Policy.Fixed,
-        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Preferred,
+        QSizePolicy.Policy.Preferred,
     )
     layout = QVBoxLayout(host)
-    layout.setContentsMargins(8, 8, 8, 8)
+    layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(ROI_HINT_STATUS_SPACING)
-    window.lbl_sample_results = QLabel("")
+    window.lbl_sample_results = QLabel(SAMPLE_RESULTS_HEADING)
     window.lbl_sample_results.setWordWrap(True)
-    window.lbl_sample_results.setAlignment(Qt.AlignmentFlag.AlignTop)
-    apply_hint_style(window.lbl_sample_results)
-    window.lbl_sample_results.setText("Sample Results\n\nRun Metrics to populate.")
-    layout.addWidget(window.lbl_sample_results, stretch=1)
+    window.lbl_sample_results.setAlignment(
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+    )
+    apply_sample_results_heading_style(window.lbl_sample_results)
+    layout.addWidget(window.lbl_sample_results)
+    window.lbl_sample_results_stale = QLabel("")
+    window.lbl_sample_results_stale.setWordWrap(True)
+    apply_muted_hint_style(window.lbl_sample_results_stale)
+    window.lbl_sample_results_stale.hide()
+    layout.addWidget(window.lbl_sample_results_stale)
+    window.lbl_sample_results_detail = QLabel("Run Metrics to populate.")
+    window.lbl_sample_results_detail.setWordWrap(True)
+    apply_hint_style(window.lbl_sample_results_detail)
+    layout.addWidget(window.lbl_sample_results_detail)
+    rows_host = QWidget()
+    rows_layout = QVBoxLayout(rows_host)
+    rows_layout.setContentsMargins(0, 2, 0, 0)
+    rows_layout.setSpacing(SAMPLE_RESULTS_ROW_SPACING)
+    rows_host.hide()
+    window._sample_results_rows_host = rows_host
+    window._sample_results_rows_layout = rows_layout
+    layout.addWidget(rows_host)
     window._sample_results_host = host
+    populate_sample_results_rows(
+        window,
+        (),
+        detail="Run Metrics to populate.",
+    )
     return host
 
 
 def build_roi_preview_panel(window: MainWindow) -> QWidget:
-    """Far-right setup column: Cell Boundary, Nucleus, Timing, Cutoff."""
+    """Full Preview controls: Cell Boundary, Nucleus, and calibration."""
     host = QWidget()
-    configure_workbench_adjacent_panel(host)
-    layout = QVBoxLayout(host)
-    layout.setContentsMargins(8, 8, 8, 8)
+    configure_workbench_adjacent_panel(host, pin_width=False)
+    outer = QVBoxLayout(host)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(0)
+    content = QWidget()
+    layout = QVBoxLayout(content)
+    layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(SIDE_PANEL_FIELD_GROUP_SPACING)
 
     window.lbl_workflow_next = QLabel("Select a sample to begin.")
@@ -655,6 +868,7 @@ def build_roi_preview_panel(window: MainWindow) -> QWidget:
     window.lbl_cell_boundary_tighter = QLabel("Tighter")
     apply_muted_hint_style(window.lbl_cell_boundary_tighter)
     window.slider_cell_boundary = QSlider(Qt.Orientation.Horizontal)
+    apply_cell_boundary_slider_style(window.slider_cell_boundary)
     window.slider_cell_boundary.setRange(0, 100)
     window.slider_cell_boundary.setValue(50)
     window.slider_cell_boundary.setToolTip(
@@ -678,12 +892,10 @@ def build_roi_preview_panel(window: MainWindow) -> QWidget:
     window.lbl_nucleus_section = QLabel("Nucleus (optional)")
     apply_inspector_field_label_style(window.lbl_nucleus_section)
     layout.addWidget(window.lbl_nucleus_section)
-    window.lbl_nucleus_cutoff_hint = QLabel(
-        "Place the Measurement Cutoff through the nucleus, "
-        "then select the nucleus center."
-    )
+    window.lbl_nucleus_cutoff_hint = QLabel("")
     window.lbl_nucleus_cutoff_hint.setWordWrap(True)
     apply_muted_hint_style(window.lbl_nucleus_cutoff_hint)
+    window.lbl_nucleus_cutoff_hint.hide()
     layout.addWidget(window.lbl_nucleus_cutoff_hint)
 
     nucleus_row = QHBoxLayout()
@@ -711,29 +923,8 @@ def build_roi_preview_panel(window: MainWindow) -> QWidget:
 
     create_tracking_setting_widgets(window)
     layout.addWidget(build_timing_settings_section(window))
-    layout.addSpacing(SIDE_PANEL_SECTION_SPACING)
-
-    window.lbl_cutoff_section = QLabel("Measurement Cutoff")
-    apply_inspector_field_label_style(window.lbl_cutoff_section)
-    layout.addWidget(window.lbl_cutoff_section)
-    window.btn_advanced_cutoff = QPushButton("Advanced: Adjust Cutoff")
-    window.btn_advanced_cutoff.setToolTip(
-        "Required horizontal cutoff for Run Metrics. Adjust when the "
-        "automatic default is not right."
-    )
-    window.btn_advanced_cutoff.clicked.connect(window._on_set_cutoff_mode)
-    apply_workbench_action_button(window.btn_advanced_cutoff, expanding=True)
-    window.btn_advanced_cutoff.setEnabled(False)
-    layout.addWidget(window.btn_advanced_cutoff)
-    window.btn_clear_cutoff = QPushButton("Clear Cutoff")
-    window.btn_clear_cutoff.setToolTip(
-        "Clear the Measurement Cutoff. Run Metrics stays disabled until set again."
-    )
-    window.btn_clear_cutoff.clicked.connect(window._on_clear_cutoff)
-    apply_workbench_action_button(window.btn_clear_cutoff, expanding=True)
-    window.btn_clear_cutoff.setEnabled(False)
-    layout.addWidget(window.btn_clear_cutoff)
     layout.addStretch(1)
+    outer.addWidget(build_workbench_side_panel_scroll(content))
 
     window.lbl_roi_preview_empty = QLabel("")
     window.lbl_roi_preview_empty.hide()
@@ -743,38 +934,44 @@ def build_roi_preview_panel(window: MainWindow) -> QWidget:
     return host
 
 
-def build_roi_workflow_strip(window: MainWindow, layout: QVBoxLayout) -> None:
-    """Crop save status below the image workspace row."""
-    strip = QVBoxLayout()
-    strip.setSpacing(ROI_HINT_STATUS_SPACING)
-
-    window.lbl_roi_save_status = QLabel("—")
-    window.lbl_roi_save_status.setWordWrap(True)
-    window._set_roi_save_status("Select a sample", saved=False)
-    strip.addWidget(window.lbl_roi_save_status)
-
-    layout.addLayout(strip)
-
-
 def build_metric_status_labels_row(window: MainWindow, layout: QVBoxLayout) -> None:
-    """Metric freshness labels below the image, outside the ROI preview column."""
-    metric_status_labels = QVBoxLayout()
+    """Metric freshness at the top of the inspector, outside the control pages."""
+    host = QWidget()
+    metric_status_labels = QVBoxLayout(host)
+    metric_status_labels.setContentsMargins(0, 0, 0, 0)
     metric_status_labels.setSpacing(METRIC_STATUS_LABEL_SPACING)
-    window.lbl_metric_status = QLabel("Metric status: Not analyzed")
-    window.lbl_metric_status.setAlignment(Qt.AlignmentFlag.AlignLeft)
-    apply_hint_style(window.lbl_metric_status)
-    window.lbl_metric_status.hide()
-    metric_status_labels.addWidget(window.lbl_metric_status)
+    status_row = QHBoxLayout()
+    status_row.setContentsMargins(0, 0, 0, 0)
+    status_row.setSpacing(6)
+    window.lbl_metric_status_caption = QLabel(METRIC_STATUS_CAPTION)
+    window.lbl_metric_status_caption.setAlignment(
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+    )
+    apply_metric_status_caption_style(window.lbl_metric_status_caption)
+    window.lbl_metric_status = QLabel("Not analyzed")
+    window.lbl_metric_status.setAlignment(
+        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    )
+    apply_metric_status_value_style(window.lbl_metric_status)
+    status_row.addWidget(window.lbl_metric_status_caption, stretch=1)
+    status_row.addWidget(window.lbl_metric_status, stretch=0)
+    metric_status_labels.addLayout(status_row)
     window.lbl_last_analyzed = QLabel("Last analyzed: —")
     window.lbl_last_analyzed.setAlignment(Qt.AlignmentFlag.AlignLeft)
-    apply_hint_style(window.lbl_last_analyzed)
-    window.lbl_last_analyzed.hide()
+    apply_muted_hint_style(window.lbl_last_analyzed)
     metric_status_labels.addWidget(window.lbl_last_analyzed)
-    layout.addLayout(metric_status_labels)
+    metric_status_labels.addSpacing(6)
+    metric_status_labels.addWidget(build_preview_controls_divider())
+    host.hide()
+    window._metric_status_host = host
+    window.lbl_metric_status_caption.hide()
+    window.lbl_metric_status.hide()
+    window.lbl_last_analyzed.hide()
+    layout.addWidget(host)
 
 
 def create_metric_action_buttons(window: MainWindow) -> tuple[QPushButton, QPushButton]:
-    """Metric action buttons placed on the sample playback speed row."""
+    """Metric Analysis and Run Metrics, placed on the inspector action row."""
     window.btn_metric_analysis = window._tool_button(
         METRIC_ANALYSIS_VIEW_LABEL,
         "Open the cropped ROI metric analysis view with Template Tracking "
@@ -792,11 +989,38 @@ def create_metric_action_buttons(window: MainWindow) -> tuple[QPushButton, QPush
     return window.btn_metric_analysis, window.btn_run_metrics
 
 
+def build_inspector_actions(window: MainWindow) -> QWidget:
+    """View actions fixed at the bottom of the inspector, outside the scroll."""
+    host = QWidget()
+    outer = QVBoxLayout(host)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(6)
+    outer.addWidget(build_preview_controls_divider())
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
+    create_metric_action_buttons(window)
+    window.btn_return_full_preview = QPushButton("Return to Full Preview")
+    window.btn_return_full_preview.clicked.connect(window._exit_cropped_preview_mode)
+    apply_workbench_action_button(window.btn_metric_analysis, expanding=True)
+    apply_workbench_action_button(window.btn_run_metrics, expanding=True)
+    apply_workbench_action_button(window.btn_return_full_preview, expanding=True)
+    window._workbench_action_mode_slot = build_workbench_action_mode_slot(window)
+    row.addWidget(window._workbench_action_mode_slot, stretch=1)
+    row.addWidget(window.btn_run_metrics, stretch=1)
+    outer.addLayout(row)
+    window._inspector_actions = host
+    host.hide()
+    return host
+
+
 def build_sample_playback_controls(window: MainWindow, parent_layout: QVBoxLayout) -> None:
     host = QWidget()
     apply_workbench_controls_panel_style(host)
     host_layout = QVBoxLayout(host)
     host_layout.setContentsMargins(0, 0, 0, 0)
+    host_layout.setSpacing(0)
+    host_layout.addWidget(build_preview_controls_divider())
     window.btn_playback_toggle = create_playback_play_button(
         window,
         tooltip="Play or pause preview playback.",
@@ -816,11 +1040,6 @@ def build_sample_playback_controls(window: MainWindow, parent_layout: QVBoxLayou
         "When checked, playback restarts at the first frame after the last frame."
     )
     window.chk_playback_loop.setChecked(True)
-    create_metric_action_buttons(window)
-    window.btn_return_full_preview = QPushButton("Return to Full Preview")
-    window.btn_return_full_preview.clicked.connect(window._exit_cropped_preview_mode)
-    apply_workbench_action_button(window.btn_return_full_preview)
-    window._workbench_action_mode_slot = build_workbench_action_mode_slot(window)
     window._sample_playback_widgets = (
         window.btn_playback_toggle,
         window.lbl_sample_frame,
@@ -830,24 +1049,33 @@ def build_sample_playback_controls(window: MainWindow, parent_layout: QVBoxLayou
         window.chk_playback_loop,
     )
     window._preview_control_widgets = ()
-    window._hide_widgets(window._sample_playback_widgets)
-    host_layout.addLayout(
-        assemble_playback_controls_layout(
-            play_button=window.btn_playback_toggle,
-            frame_label=window.lbl_sample_frame,
-            frame_slider=window.slider_sample_frame,
-            speed_label=window.lbl_sample_playback_speed,
-            speed_combo=window.combo_sample_playback_speed,
-            speed_row_before_stretch=(window.chk_playback_loop,),
-            speed_row_after_stretch=(
-                window._workbench_action_mode_slot,
-                window.btn_run_metrics,
-            ),
-        )
+    playback_layout = assemble_playback_controls_layout(
+        play_button=window.btn_playback_toggle,
+        frame_label=window.lbl_sample_frame,
+        frame_slider=window.slider_sample_frame,
+        speed_label=window.lbl_sample_playback_speed,
+        speed_combo=window.combo_sample_playback_speed,
+        speed_row_before_stretch=(window.chk_playback_loop,),
+        speed_row_after_stretch=(),
+        compact_bar=True,
     )
+    # The former status bar sat under this strip. Keep that height in the
+    # playback band and center the control row so the viewport does not grow.
+    reserve = QStatusBar().sizeHint().height()
+    window._bottom_chrome_reserve = max(0, int(reserve))
+    playback_layout.setContentsMargins(8, 4, 8, 4)
+    host_layout.addStretch(1)
+    host_layout.addLayout(playback_layout)
+    host_layout.addStretch(1)
+    content_height = max(host.sizeHint().height(), host.minimumSizeHint().height())
+    host.setFixedHeight(content_height + window._bottom_chrome_reserve)
+    window._hide_widgets(window._sample_playback_widgets)
     window._sample_playback_host = host
     host.hide()
     parent_layout.addWidget(host)
+    window._bottom_chrome_spacer = QWidget()
+    window._bottom_chrome_spacer.setFixedHeight(window._bottom_chrome_reserve)
+    parent_layout.addWidget(window._bottom_chrome_spacer)
 
 
 def build_hidden_frame_controls(window: MainWindow) -> QWidget:
@@ -875,35 +1103,41 @@ def build_analysis_page(window: MainWindow) -> QWidget:
     apply_panel_margins(layout)
     layout.setSpacing(PANEL_SECTION_SPACING)
 
-    toolbar = QHBoxLayout()
     window.btn_refresh_analysis = QPushButton("Refresh Analysis")
     window.btn_refresh_analysis.setToolTip(
         "Reload analysis tables from saved tracking and motion-index results."
     )
     window.btn_refresh_analysis.clicked.connect(window.refresh_analysis_view)
-    toolbar.addWidget(window.btn_refresh_analysis)
     window.btn_return_to_samples = QPushButton("Return to Samples")
     window.btn_return_to_samples.setToolTip(
         "Leave Analysis and return to the sample preview workflow."
     )
     window.btn_return_to_samples.clicked.connect(window._on_return_to_samples)
-    toolbar.addWidget(window.btn_return_to_samples)
-    toolbar.addStretch()
-    layout.addLayout(toolbar)
+    window._analysis_view.attach_navigation_buttons(
+        window.btn_refresh_analysis,
+        window.btn_return_to_samples,
+    )
     layout.addWidget(window._analysis_view, stretch=1)
     return page
 
 
 def build_metric_settings_host(window: MainWindow) -> QWidget:
-    """Metric settings column shown beside the image during Metric Analysis."""
+    """Tracking settings page inside the right inspector."""
     host = QWidget()
-    configure_workbench_adjacent_panel(host)
+    configure_workbench_adjacent_panel(host, pin_width=False)
     layout = QVBoxLayout(host)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(SIDE_PANEL_SECTION_SPACING)
     layout.addWidget(build_metric_mode_selector_section(window))
     window._metric_settings_stack = build_metric_settings_stack(window)
     layout.addWidget(window._metric_settings_stack, stretch=1)
+    window._metric_settings_spacer = QWidget()
+    window._metric_settings_spacer.setSizePolicy(
+        QSizePolicy.Policy.Expanding,
+        QSizePolicy.Policy.Expanding,
+    )
+    layout.addWidget(window._metric_settings_spacer, stretch=1)
+    window._metric_settings_spacer.hide()
     return host
 
 
@@ -916,6 +1150,7 @@ def build_metric_settings_stack(window: MainWindow) -> QStackedWidget:
     )
     stack.addWidget(build_tracking_settings_page(window))
     stack.addWidget(build_optical_flow_settings_page(window))
+    stack.addWidget(build_orientation_settings_page(window))
     window._right_stack = stack
     return stack
 
@@ -1065,7 +1300,11 @@ def create_tracking_setting_widgets(window: MainWindow) -> None:
         window.spin_track_lookahead,
     )
     for widget in window._tracking_setting_widgets:
-        configure_tracking_field(widget, full_column=True)
+        configure_tracking_field(
+            widget,
+            full_column=True,
+            compact_numeric=isinstance(widget, (QSpinBox, QDoubleSpinBox)),
+        )
         if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
             widget.valueChanged.connect(window._on_tracking_setting_changed)
         elif isinstance(widget, QComboBox):
@@ -1106,25 +1345,6 @@ def build_timing_settings_section(window: MainWindow) -> QWidget:
     interval_row.addWidget(window.edit_acquisition_interval, stretch=1)
     interval_row.addWidget(interval_suffix)
     interval_layout.addLayout(interval_row)
-
-    preset_row = QHBoxLayout()
-    preset_row.setContentsMargins(0, 0, 0, 0)
-    preset_row.setSpacing(6)
-    window.btn_interval_30 = QPushButton("30 s")
-    window.btn_interval_30.setToolTip("Set acquisition interval to 30 seconds/frame.")
-    window.btn_interval_30.clicked.connect(
-        lambda: window._apply_acquisition_interval_preset(30.0)
-    )
-    apply_workbench_action_button(window.btn_interval_30, expanding=True)
-    window.btn_interval_60 = QPushButton("60 s")
-    window.btn_interval_60.setToolTip("Set acquisition interval to 60 seconds/frame.")
-    window.btn_interval_60.clicked.connect(
-        lambda: window._apply_acquisition_interval_preset(60.0)
-    )
-    apply_workbench_action_button(window.btn_interval_60, expanding=True)
-    preset_row.addWidget(window.btn_interval_30)
-    preset_row.addWidget(window.btn_interval_60)
-    interval_layout.addLayout(preset_row)
     window._acquisition_interval_host = interval_host
     layout.addWidget(interval_host)
 
@@ -1218,6 +1438,7 @@ def build_tracking_settings_page(window: MainWindow) -> QWidget:
     apply_side_panel_inner_margins(layout)
     layout.setSpacing(SIDE_PANEL_FORM_SPACING)
     layout.addWidget(build_tracking_settings_form(window))
+    layout.addStretch(1)
     scroll = build_workbench_side_panel_scroll(content)
     page = QWidget()
     page_layout = QVBoxLayout(page)
@@ -1306,13 +1527,17 @@ def create_optical_flow_setting_widgets(window: MainWindow) -> None:
         window.spin_of_arrow_scale,
     )
     for widget in window._optical_flow_metric_widgets:
-        configure_tracking_field(widget, full_column=True)
+        configure_tracking_field(
+            widget,
+            full_column=True,
+            compact_numeric=isinstance(widget, (QSpinBox, QDoubleSpinBox)),
+        )
         if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
             widget.valueChanged.connect(window._on_optical_flow_setting_changed)
         elif isinstance(widget, QComboBox):
             widget.currentIndexChanged.connect(window._on_optical_flow_setting_changed)
     for widget in (window.spin_of_arrow_spacing, window.spin_of_arrow_scale):
-        configure_tracking_field(widget, full_column=True)
+        configure_tracking_field(widget, compact_numeric=True)
 
 
 def build_optical_flow_overlay_section(window: MainWindow) -> QWidget:
@@ -1326,6 +1551,7 @@ def build_optical_flow_overlay_section(window: MainWindow) -> QWidget:
         window.spin_of_arrow_spacing,
         "Grid spacing for sampled flow arrows.",
         compact=True,
+        inline_numeric=True,
     )
     add_tracking_setting_row(
         layout,
@@ -1333,6 +1559,7 @@ def build_optical_flow_overlay_section(window: MainWindow) -> QWidget:
         window.spin_of_arrow_scale,
         "Multiplier for arrow length relative to flow magnitude.",
         compact=True,
+        inline_numeric=True,
     )
     return section
 
@@ -1372,9 +1599,20 @@ def build_optical_flow_settings_page(window: MainWindow) -> QWidget:
     layout.addWidget(build_optical_flow_overlay_section(window))
     layout.addSpacing(SIDE_PANEL_SECTION_SPACING)
     layout.addWidget(window.lbl_of_qc)
+    layout.addStretch(1)
     scroll = build_workbench_side_panel_scroll(content)
     page = QWidget()
     page_layout = QVBoxLayout(page)
     page_layout.setContentsMargins(0, 0, 0, 0)
     page_layout.addWidget(scroll)
+    return page
+
+
+def build_orientation_settings_page(window: MainWindow) -> QWidget:
+    """F-actin Orientation has no additional inspector settings."""
+    page = QWidget()
+    layout = QVBoxLayout(page)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addStretch(1)
+    window._orientation_settings_page = page
     return page

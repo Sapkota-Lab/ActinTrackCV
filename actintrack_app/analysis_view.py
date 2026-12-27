@@ -5,12 +5,16 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QGroupBox,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QMenu,
+    QPushButton,
     QScrollArea,
     QTableWidget,
     QTableWidgetItem,
@@ -26,30 +30,28 @@ from actintrack_app.analysis_service import (
 )
 from actintrack_app.gui_styles import (
     apply_hint_italic_style,
-    apply_muted_hint_style,
     apply_panel_inner_margins,
 )
 from actintrack_app.media_capabilities import MetricId
 
 UNAVAILABLE = "—"
 NUCLEUS_REQUIRED_TIP = "Requires nucleus annotation"
-ORIENTATION_HINT = (
-    "F-actin Orientation is structural (0° radial · 90° tangential), "
-    "not a motion angle. Toward Nucleus and Orientation require a nucleus. "
-    "Group values are means of samples that have that metric; n is shown "
-    "under each value."
-)
 ORIENTATION_COLUMN_TOOLTIP = (
     "Sample values are medians of contributing angles. "
     "Condition Group values are means of capable sample medians."
 )
 SAMPLE_ORIENTATION_TOOLTIP = "Median of contributing angles."
+ALL_CONDITION_GROUPS_LABEL = "All Condition Groups"
+ALL_CONDITION_GROUPS_ID = ""
 
 PRIMARY_SUMMARY_HEADERS = [
     "Condition Group",
     "Samples",
+    "General Movement (px/frame)",
     "General Movement (µm/s)",
+    "Optical Flow (px/frame)",
     "Optical Flow (µm/s)",
+    "Toward Nucleus (px/frame)",
     "Toward Nucleus (µm/s)",
     "F-actin Orientation (°)",
 ]
@@ -57,23 +59,32 @@ SAMPLE_DETAIL_HEADERS = [
     "Condition Group",
     "Sample",
     "Status",
+    "General Movement (px/frame)",
     "General Movement (µm/s)",
+    "Optical Flow (px/frame)",
     "Optical Flow (µm/s)",
+    "Toward Nucleus (px/frame)",
     "Toward Nucleus (µm/s)",
     "F-actin Orientation (°)",
 ]
 # Column indices for primary metric cells in Sample Details.
 SAMPLE_DETAIL_METRIC_COLUMNS: dict[int, MetricId] = {
     3: MetricId.GENERAL_MOVEMENT,
-    4: MetricId.OPTICAL_FLOW,
-    5: MetricId.TOWARD_NUCLEUS,
-    6: MetricId.ORIENTATION,
+    4: MetricId.GENERAL_MOVEMENT,
+    5: MetricId.OPTICAL_FLOW,
+    6: MetricId.OPTICAL_FLOW,
+    7: MetricId.TOWARD_NUCLEUS,
+    8: MetricId.TOWARD_NUCLEUS,
+    9: MetricId.ORIENTATION,
 }
 COMPARISON_HEADERS = [
     "Rank",
     "Condition Group",
+    "General Movement (px/frame)",
     "General Movement (µm/s)",
+    "Optical Flow (px/frame)",
     "Optical Flow (µm/s)",
+    "Toward Nucleus (px/frame)",
     "Toward Nucleus (µm/s)",
     "F-actin Orientation (°)",
 ]
@@ -160,16 +171,18 @@ class AnalysisViewWidget(QWidget):
         layout = QVBoxLayout(self)
         apply_panel_inner_margins(layout)
 
+        self._nav_host = QWidget()
+        self._nav_layout = QHBoxLayout(self._nav_host)
+        self._nav_layout.setContentsMargins(0, 0, 0, 0)
+        self._nav_layout.setSpacing(8)
+        self._nav_layout.addStretch()
+        layout.addWidget(self._nav_host)
+
         self.lbl_empty = QLabel("")
         self.lbl_empty.setWordWrap(True)
         apply_hint_italic_style(self.lbl_empty)
         self.lbl_empty.hide()
         layout.addWidget(self.lbl_empty)
-
-        self.lbl_metric_hint = QLabel(ORIENTATION_HINT)
-        self.lbl_metric_hint.setWordWrap(True)
-        apply_muted_hint_style(self.lbl_metric_hint)
-        layout.addWidget(self.lbl_metric_hint)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -195,9 +208,27 @@ class AnalysisViewWidget(QWidget):
         self.tbl_sample_details.customContextMenuRequested.connect(
             self._on_sample_details_context_menu
         )
-        body_layout.addWidget(
-            self._wrap_group("Sample Details", self.tbl_sample_details)
+        sample_header = self.tbl_sample_details.horizontalHeader()
+        sample_header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        sample_header.customContextMenuRequested.connect(
+            self._on_sample_details_header_context_menu
         )
+        sample_header.setToolTip(
+            "Right-click Condition Group to filter Sample Details."
+        )
+        self.combo_sample_group_filter = QComboBox()
+        self.combo_sample_group_filter.setMinimumWidth(180)
+        self.combo_sample_group_filter.setToolTip(
+            "Show Sample Details for one condition group, or all groups."
+        )
+        self.combo_sample_group_filter.currentIndexChanged.connect(
+            self._on_sample_group_filter_changed
+        )
+        self._sample_group_filter_id = ALL_CONDITION_GROUPS_ID
+        self._updating_sample_group_filter = False
+        self._sample_detail_rows: list[SampleAnalysisRow] = []
+        self._report_sample_details: list[SampleAnalysisRow] = []
+        body_layout.addWidget(self._wrap_sample_details_group())
 
         self.tbl_comparison = self._make_table(COMPARISON_HEADERS)
         self._set_orientation_header_tooltip(self.tbl_comparison, COMPARISON_HEADERS)
@@ -239,6 +270,30 @@ class AnalysisViewWidget(QWidget):
         body_layout.addStretch()
         scroll.setWidget(body)
         layout.addWidget(scroll, stretch=1)
+        self._populate_sample_group_filter([])
+
+    def attach_navigation_buttons(self, *buttons: QPushButton) -> None:
+        """Place Analysis navigation controls in the former hint band."""
+        stretch = self._nav_layout.takeAt(self._nav_layout.count() - 1)
+        for button in buttons:
+            self._nav_layout.addWidget(button)
+        if stretch is not None:
+            self._nav_layout.addItem(stretch)
+        else:
+            self._nav_layout.addStretch()
+
+    def _wrap_sample_details_group(self) -> QGroupBox:
+        box = QGroupBox()
+        box_layout = QVBoxLayout(box)
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading = QLabel("Sample Details")
+        heading_row.addWidget(heading)
+        heading_row.addStretch()
+        heading_row.addWidget(self.combo_sample_group_filter)
+        box_layout.addLayout(heading_row)
+        box_layout.addWidget(self.tbl_sample_details)
+        return box
 
     @staticmethod
     def _wrap_group(title: str, table: QTableWidget) -> QGroupBox:
@@ -268,8 +323,9 @@ class AnalysisViewWidget(QWidget):
         table.setSortingEnabled(False)
         header = table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setStretchLastSection(True)
+        header.setStretchLastSection(False)
         table.verticalHeader().setVisible(False)
+        table.setWordWrap(False)
         return table
 
     def refresh(self, report: AnalysisReport) -> None:
@@ -280,21 +336,132 @@ class AnalysisViewWidget(QWidget):
             self.lbl_empty.hide()
 
         self._fill_breed_summary(report.breed_summaries)
-        self._fill_sample_details(report.sample_details)
+        self._report_sample_details = list(report.sample_details)
+        self._populate_sample_group_filter(report.breed_summaries)
+        self._fill_sample_details(self._filtered_sample_details())
         self._fill_comparison(report.breed_comparisons)
         self._fill_historical_summary(report.breed_summaries)
         self._fill_historical_samples(report.sample_details)
+
+    def _populate_sample_group_filter(
+        self, summaries: list[BreedSummaryRow]
+    ) -> None:
+        previous = self._sample_group_filter_id
+        self._updating_sample_group_filter = True
+        self.combo_sample_group_filter.clear()
+        self.combo_sample_group_filter.addItem(
+            ALL_CONDITION_GROUPS_LABEL, ALL_CONDITION_GROUPS_ID
+        )
+        known_ids: set[str] = set()
+        for row in summaries:
+            group_id = str(row.condition_group_id or "").strip()
+            label = str(row.breed or "").strip() or group_id
+            if not group_id or group_id in known_ids:
+                continue
+            known_ids.add(group_id)
+            self.combo_sample_group_filter.addItem(label, group_id)
+        restore_index = 0
+        if previous:
+            found = self.combo_sample_group_filter.findData(previous)
+            if found >= 0:
+                restore_index = found
+            else:
+                previous = ALL_CONDITION_GROUPS_ID
+        self._sample_group_filter_id = previous
+        self.combo_sample_group_filter.setCurrentIndex(restore_index)
+        self._updating_sample_group_filter = False
+
+    def apply_sample_group_filter(
+        self, group_id: str, *, refill: bool = True
+    ) -> None:
+        """Apply the Sample Details filter from the shared condition-group state."""
+        requested = str(group_id or "").strip()
+        found = self.combo_sample_group_filter.findData(requested)
+        if requested and found < 0:
+            requested = ALL_CONDITION_GROUPS_ID
+            found = 0
+        elif not requested:
+            found = 0
+        self._sample_group_filter_id = requested
+        self._updating_sample_group_filter = True
+        if found >= 0:
+            self.combo_sample_group_filter.setCurrentIndex(found)
+        self._updating_sample_group_filter = False
+        if refill:
+            self._fill_sample_details(self._filtered_sample_details())
+
+    def _filtered_sample_details(self) -> list[SampleAnalysisRow]:
+        group_id = str(self._sample_group_filter_id or "").strip()
+        if not group_id:
+            return list(self._report_sample_details)
+        return [
+            row
+            for row in self._report_sample_details
+            if str(row.condition_group_id or "").strip() == group_id
+        ]
+
+    def _on_sample_group_filter_changed(self, _index: int = 0) -> None:
+        if self._updating_sample_group_filter:
+            return
+        data = self.combo_sample_group_filter.currentData()
+        self.apply_sample_group_filter(str(data or "").strip())
+
+    def build_sample_group_header_menu(self) -> QMenu:
+        """Native filter menu for the Sample Details Condition Group header."""
+        menu = QMenu(self)
+        current = str(self._sample_group_filter_id or "").strip()
+        choices = [
+            (
+                self.combo_sample_group_filter.itemText(index),
+                str(self.combo_sample_group_filter.itemData(index) or "").strip(),
+            )
+            for index in range(self.combo_sample_group_filter.count())
+        ]
+        if not choices:
+            choices = [(ALL_CONDITION_GROUPS_LABEL, ALL_CONDITION_GROUPS_ID)]
+        for label, group_id in choices:
+            action = QAction(label, menu)
+            action.setCheckable(True)
+            action.setChecked(group_id == current)
+            action.setData(group_id)
+            action.triggered.connect(
+                lambda _checked=False, gid=group_id: self.apply_sample_group_filter(
+                    gid
+                )
+            )
+            menu.addAction(action)
+        return menu
+
+    def _on_sample_details_header_context_menu(self, pos) -> None:
+        header = self.tbl_sample_details.horizontalHeader()
+        if header.logicalIndexAt(pos) != 0:
+            return
+        menu = self.build_sample_group_header_menu()
+        menu.exec(header.mapToGlobal(pos))
 
     def _fill_breed_summary(self, rows: list[BreedSummaryRow]) -> None:
         table = self.tbl_breed_summary
         table.setSortingEnabled(False)
         table.setRowCount(len(rows))
         for r, row in enumerate(rows):
+            gm_px_text, gm_px_tip = _fmt_group_metric(
+                row.avg_general_movement_px_per_frame,
+                row.samples_with_general_movement_px_results,
+            )
             gm_text, gm_tip = _fmt_group_metric(
                 row.avg_general_movement, row.samples_with_results
             )
+            of_px_text, of_px_tip = _fmt_group_metric(
+                row.avg_of_general_movement_px_per_frame,
+                row.samples_with_of_px_results,
+            )
             of_text, of_tip = _fmt_group_metric(
                 row.avg_of_general_movement, row.samples_with_of_results
+            )
+            tn_px_text, tn_px_tip = _fmt_group_metric(
+                row.avg_toward_nucleus_px_per_frame,
+                row.samples_with_toward_nucleus_px_results,
+                missing_tip=NUCLEUS_REQUIRED_TIP,
             )
             tn_text, tn_tip = _fmt_group_metric(
                 row.avg_toward_nucleus_velocity,
@@ -314,8 +481,26 @@ class AnalysisViewWidget(QWidget):
             values: list[tuple[str, Any, bool, str]] = [
                 (row.breed, row.breed, False, ""),
                 (str(row.sample_count), row.sample_count, True, ""),
+                (
+                    gm_px_text,
+                    row.avg_general_movement_px_per_frame,
+                    True,
+                    gm_px_tip,
+                ),
                 (gm_text, row.avg_general_movement, True, gm_tip),
+                (
+                    of_px_text,
+                    row.avg_of_general_movement_px_per_frame,
+                    True,
+                    of_px_tip,
+                ),
                 (of_text, row.avg_of_general_movement, True, of_tip),
+                (
+                    tn_px_text,
+                    row.avg_toward_nucleus_px_per_frame,
+                    True,
+                    tn_px_tip,
+                ),
                 (tn_text, row.avg_toward_nucleus_velocity, True, tn_tip),
                 (ori_text, row.avg_orientation_median_deg, True, ori_tip),
             ]
@@ -342,14 +527,31 @@ class AnalysisViewWidget(QWidget):
         for r, row in enumerate(rows):
             m = row.metrics
             tn_missing = m.toward_nucleus_velocity is None
+            tn_px_missing = m.toward_nucleus_px_per_frame is None
             ori_missing = m.orientation_median_deg is None
+            sample_tip = row.sample_label
+            sample_id = str((row.sample_ids or ("",))[0]).strip()
+            if sample_id:
+                sample_tip = f"{row.sample_label}\nSample ID: {sample_id}"
             values: list[tuple[str, Any, bool, str]] = [
                 (row.breed, row.breed, False, ""),
-                (row.sample_label, row.sample_label, False, ""),
+                (row.sample_label, row.sample_label, False, sample_tip),
                 (row.status, row.status, False, ""),
+                (
+                    _fmt_float(m.general_movement_px_per_frame),
+                    m.general_movement_px_per_frame,
+                    True,
+                    "",
+                ),
                 (
                     _fmt_float(m.general_movement),
                     m.general_movement,
+                    True,
+                    "",
+                ),
+                (
+                    _fmt_float(m.of_general_movement_px_per_frame),
+                    m.of_general_movement_px_per_frame,
                     True,
                     "",
                 ),
@@ -358,6 +560,12 @@ class AnalysisViewWidget(QWidget):
                     m.of_general_movement,
                     True,
                     "",
+                ),
+                (
+                    _fmt_float(m.toward_nucleus_px_per_frame),
+                    m.toward_nucleus_px_per_frame,
+                    True,
+                    NUCLEUS_REQUIRED_TIP if tn_px_missing else "",
                 ),
                 (
                     _fmt_float(m.toward_nucleus_velocity),
@@ -388,8 +596,9 @@ class AnalysisViewWidget(QWidget):
                 first.setData(
                     Qt.ItemDataRole.UserRole + 1,
                     {
-                        "sample_id": str((row.sample_ids or ("",))[0]),
+                        "sample_id": sample_id,
                         "breed": row.breed,
+                        "condition_group_id": row.condition_group_id,
                         "sample_label": row.sample_label,
                         "general_movement": m.general_movement,
                         "of_general_movement": m.of_general_movement,
@@ -449,8 +658,20 @@ class AnalysisViewWidget(QWidget):
                 (str(row.rank), row.rank, True, ""),
                 (row.breed, row.breed, False, ""),
                 (
+                    _fmt_float(row.avg_general_movement_px_per_frame),
+                    row.avg_general_movement_px_per_frame,
+                    True,
+                    "",
+                ),
+                (
                     _fmt_float(row.avg_general_movement),
                     row.avg_general_movement,
+                    True,
+                    "",
+                ),
+                (
+                    _fmt_float(row.avg_of_general_movement_px_per_frame),
+                    row.avg_of_general_movement_px_per_frame,
                     True,
                     "",
                 ),
@@ -459,6 +680,14 @@ class AnalysisViewWidget(QWidget):
                     row.avg_of_general_movement,
                     True,
                     "",
+                ),
+                (
+                    _fmt_float(row.avg_toward_nucleus_px_per_frame),
+                    row.avg_toward_nucleus_px_per_frame,
+                    True,
+                    NUCLEUS_REQUIRED_TIP
+                    if row.avg_toward_nucleus_px_per_frame is None
+                    else "",
                 ),
                 (
                     _fmt_float(row.avg_toward_nucleus_velocity),

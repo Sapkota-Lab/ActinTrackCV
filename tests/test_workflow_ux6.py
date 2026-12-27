@@ -148,7 +148,7 @@ class AlignmentGuidanceLayoutTests(unittest.TestCase):
     def test_alignment_guidance_present(self) -> None:
         builders = _read("actintrack_app/gui_layout_builders.py")
         self.assertIn("lbl_nucleus_cutoff_hint", builders)
-        self.assertIn(
+        self.assertNotIn(
             "Place the Measurement Cutoff through the nucleus",
             builders,
         )
@@ -470,7 +470,8 @@ class MetricAnalysisDisplayFramingTests(unittest.TestCase):
 class InspectionModeRegressionTests(unittest.TestCase):
     def test_inspection_modes_unchanged(self) -> None:
         builders = _read("actintrack_app/gui_layout_builders.py")
-        self.assertIn("Display / Inspection Mode", builders)
+        self.assertIn("Inspection Mode", builders)
+        self.assertNotIn("Display / Inspection Mode", builders)
         self.assertIn('addItem("Template Tracking", "template")', builders)
         self.assertIn('addItem("Optical Flow", "optical_flow")', builders)
         self.assertIn('addItem("F-actin Orientation", "orientation")', builders)

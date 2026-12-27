@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from actintrack_app.gui import MainWindow
 from actintrack_app.orientation import RectROI
@@ -37,37 +37,6 @@ class MetricFreshnessStateTests(unittest.TestCase):
 
 
 class RoiMetricStatusSeparationTests(unittest.TestCase):
-    def test_refresh_roi_save_status_reflects_saved_roi(self) -> None:
-        window = MainWindow.__new__(MainWindow)
-        window._current_sample = {"sample_id": "S1"}
-        window._roi_user_adjusted = False
-        window._roi_autosave_pending = False
-        window.canvas = MagicMock()
-        window.canvas.rect_roi.return_value = RectROI(1, 2, 10, 12)
-        window.lbl_roi_save_status = MagicMock()
-
-        with patch("actintrack_app.gui.apply_status_style") as apply_style:
-            MainWindow._refresh_roi_save_status_from_context(window)
-
-        window.lbl_roi_save_status.setText.assert_called_once_with(
-            "Identifying cell boundary…"
-        )
-        apply_style.assert_called_once()
-        self.assertFalse(apply_style.call_args.kwargs.get("saved"))
-
-    def test_refresh_roi_save_status_reflects_saved_cell(self) -> None:
-        window = MainWindow.__new__(MainWindow)
-        window._current_sample = {"sample_id": "S1"}
-        window._cell_region = object()
-        window.lbl_roi_save_status = MagicMock()
-
-        with patch("actintrack_app.gui.apply_status_style") as apply_style:
-            MainWindow._refresh_roi_save_status_from_context(window)
-
-        window.lbl_roi_save_status.setText.assert_called_once_with("Cell boundary saved")
-        apply_style.assert_called_once()
-        self.assertTrue(apply_style.call_args.kwargs.get("saved"))
-
     def test_on_roi_changed_does_not_schedule_metrics(self) -> None:
         window = MainWindow.__new__(MainWindow)
         window._current_sample_id = "S1"
@@ -76,7 +45,6 @@ class RoiMetricStatusSeparationTests(unittest.TestCase):
         window._roi_user_adjusted = False
         window._roi_autosave_pending = False
         window._loaded_annotation_source = ""
-        window._set_roi_save_status = MagicMock()
         window._refresh_roi_preview_panel = MagicMock()
         window._update_metric_freshness_label = MagicMock()
         window._sync_workflow_controls = MagicMock()
@@ -84,20 +52,15 @@ class RoiMetricStatusSeparationTests(unittest.TestCase):
 
         MainWindow.on_roi_changed(window, RectROI(1, 2, 10, 12))
 
-        window._set_roi_save_status.assert_called_once_with(
-            "Cell boundary saved", saved=True
-        )
+        self.assertTrue(window._roi_autosave_pending)
         window._update_metric_freshness_label.assert_not_called()
 
-    def test_sample_switch_refreshes_roi_and_metric_labels(self) -> None:
+    def test_sample_switch_refreshes_metric_labels(self) -> None:
         window = MainWindow.__new__(MainWindow)
-        window._refresh_roi_save_status_from_context = MagicMock()
         window._update_metric_freshness_label = MagicMock()
 
-        window._refresh_roi_save_status_from_context()
         window._update_metric_freshness_label()
 
-        window._refresh_roi_save_status_from_context.assert_called_once()
         window._update_metric_freshness_label.assert_called_once()
 
 

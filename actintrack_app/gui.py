@@ -45,7 +45,6 @@ from PyQt6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStackedWidget,
-    QStatusBar,
     QTabWidget,
     QTextEdit,
     QTreeWidget,
@@ -99,6 +98,10 @@ from actintrack_app.gui_menus import (
     refresh_recent_workspaces_menu,
     setup_application_menus,
 )
+from actintrack_app.gui_window_chrome import (
+    apply_main_window_chrome,
+    sync_sidebar_safe_area,
+)
 from actintrack_app.gui_layout_builders import (
     DEFAULT_SPLITTER_SIZES as _DEFAULT_SPLITTER_SIZES,
     LEFT_PANEL_MIN_WIDTH as _LEFT_PANEL_MIN_WIDTH,
@@ -119,6 +122,7 @@ from actintrack_app.gui_layout_builders import (
     create_playback_slider,
     create_playback_speed_combo,
     create_playback_speed_label,
+    populate_sample_results_rows,
     sanitize_main_splitter_sizes,
 )
 from actintrack_app.gui_styles import (
@@ -132,7 +136,6 @@ from actintrack_app.gui_styles import (
     PLAYBACK_FRAME_LABEL_MIN_WIDTH,
     PLAYBACK_SLIDER_MIN_WIDTH,
     PLAYBACK_SPEED_COMBO_MIN_WIDTH,
-    ROI_HINT_STATUS_SPACING,
     STYLE_CHECKBOX_COMPACT,
     STYLE_METRIC_STATUS_PANEL,
     apply_body_label_style,
@@ -142,7 +145,6 @@ from actintrack_app.gui_styles import (
     apply_panel_inner_margins,
     apply_panel_margins,
     apply_small_secondary_style,
-    apply_status_style,
     configure_orient_panel_action_button,
     explorer_workspace_display_name,
     explorer_workspace_elide_width,
@@ -160,7 +162,10 @@ from actintrack_app.metadata import (
     sync_samples_with_disk,
     update_samples_csv,
 )
-from actintrack_app.metric_display import render_metric_display_lines
+from actintrack_app.metric_display import (
+    render_metric_display_lines,
+    render_metric_status_value,
+)
 from actintrack_app.purge_cleanup_dialog import pick_empty_batch_name
 from actintrack_app.sample_service import (
     DATA_IMPORT_FILTER,
@@ -287,8 +292,10 @@ from actintrack_app.preview_workflow import (
     analyze_cropped_preview,
     cropped_preview_analysis_from_draft,
     cropped_preview_analysis_from_frames,
+    cropped_preview_analysis_from_orientation_image,
     draw_metric_analysis_guides,
     is_supported_video_path,
+    load_cropped_frame_from_image,
     load_cropped_frames_from_video,
     render_cropped_tracking_frame,
 )
@@ -369,8 +376,8 @@ from actintrack_app.scientific_calibration import (
 )
 from actintrack_app.workflow_state import (
     WorkbenchLiveInputs,
+    build_sample_result_rows,
     format_delete_samples_confirmation,
-    format_sample_results_summary,
     nucleus_requires_alignment_review,
     snapshot_from_live_inputs,
 )
@@ -556,7 +563,12 @@ class PropagateDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("ActinTrackCV — Arabidopsis F-actin Tracking Workbench")
+        apply_main_window_chrome(self)
+        self._safe_area_connected = False
+        # An empty window title keeps the native title bar from drawing a
+        # second header over the expanded client area.
+        self.setWindowTitle("")
+        self.setAccessibleName("ActinTrackCV")
         self.resize(1280, 720)
         self.setMinimumSize(960, 600)
 
@@ -636,10 +648,27 @@ class MainWindow(QMainWindow):
         self._load_project(self._workspace_root, "Workspace project loaded")
         self._ensure_main_splitter_layout()
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._connect_safe_area_insets()
+        sync_sidebar_safe_area(self)
+
     def closeEvent(self, event) -> None:  # noqa: N802
         """Close modeless inspectors, then defer to QMainWindow shutdown."""
         self._close_measurement_inspectors()
         super().closeEvent(event)
+
+    def _connect_safe_area_insets(self) -> None:
+        if self._safe_area_connected:
+            return
+        handle = self.windowHandle()
+        if handle is None:
+            return
+        handle.safeAreaMarginsChanged.connect(self._on_safe_area_margins_changed)
+        self._safe_area_connected = True
+
+    def _on_safe_area_margins_changed(self, _margins=None) -> None:
+        sync_sidebar_safe_area(self)
 
     def _build_ui(self) -> None:
         build_main_workspace(self)
@@ -760,9 +789,6 @@ class MainWindow(QMainWindow):
             speed_row_after_stretch=speed_row_after_stretch,
         )
 
-    def _status(self, msg: str) -> None:
-        self.statusBar().showMessage(msg, 8000)
-
     def _require_project_root(self) -> Path | None:
         root = self._project_root
         if isinstance(root, Path):
@@ -873,13 +899,21 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_adjacent_panel_stack"):
             self._adjacent_panel_stack.setCurrentIndex(1)
 
+    def _show_orientation_settings_view(self) -> None:
+        if hasattr(self, "_right_stack"):
+            self._right_stack.setCurrentIndex(2)
+        if hasattr(self, "_adjacent_panel_stack"):
+            self._adjacent_panel_stack.setCurrentIndex(1)
+
     def _show_cropped_metric_settings_view(self) -> None:
-        if self._cropped_metric_mode == "optical_flow":
+        mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
+        if mode == "optical_flow":
             self._show_optical_flow_settings_view()
+        elif mode == "orientation":
+            self._show_orientation_settings_view()
         else:
-            # Template Tracking and F-actin Orientation share the tracking panel;
-            # orientation is structural inspection, not a tracking algorithm.
             self._show_tracking_settings_view()
+        self._sync_metric_settings_for_media()
 
     def _set_metric_mode_widgets_visible(self, visible: bool) -> None:
         if hasattr(self, "_workbench_action_mode_slot"):
@@ -990,7 +1024,6 @@ class MainWindow(QMainWindow):
         if self._require_project_root() is None:
             return
         self._refresh_sample_list()
-        self._status("Explorer refreshed from workspace metadata.")
 
     def _on_explorer_sample_dropped(
         self, sample_id: str, target_condition_group_id: str
@@ -1042,7 +1075,6 @@ class MainWindow(QMainWindow):
         target_name = get_condition_group_name(
             self._project_root, result.target_condition_group_id
         )
-        self._status(f"Moved Sample to Condition Group: {target_name}")
 
     def _on_explorer_sample_reordered(
         self,
@@ -1076,7 +1108,6 @@ class MainWindow(QMainWindow):
             return
         self._refresh_sample_list()
         restore_selected_sample_by_id(self.tree_samples, sid)
-        self._status("Sample order updated.")
 
     def _on_return_to_samples(self) -> None:
         if self._center_stack.currentIndex() == 1:
@@ -1089,9 +1120,6 @@ class MainWindow(QMainWindow):
         self._set_left_explorer_visible(False)
         self._center_stack.setCurrentIndex(1)
         self.refresh_analysis_view()
-        self._status(
-            "Analysis — condition-group results. Return to Samples to leave this view."
-        )
 
     def refresh_analysis_view(self) -> None:
         if self._project_root is None:
@@ -1217,11 +1245,15 @@ class MainWindow(QMainWindow):
         has_sample = (
             self._current_sample_id is not None and self._base_frame is not None
         )
-        if hasattr(self, "_sample_playback_host"):
-            self._sample_playback_host.setVisible(has_sample)
+        if hasattr(self, "_inspector_actions"):
+            self._inspector_actions.setVisible(has_sample)
         self._sync_workbench_action_mode_slot()
         if hasattr(self, "btn_run_metrics"):
             self.btn_run_metrics.setVisible(has_sample)
+        if hasattr(self, "_metric_status_host"):
+            self._metric_status_host.setVisible(has_sample)
+        if hasattr(self, "lbl_metric_status_caption"):
+            self.lbl_metric_status_caption.setVisible(has_sample)
         if hasattr(self, "lbl_metric_status"):
             self.lbl_metric_status.setVisible(has_sample)
         if hasattr(self, "lbl_last_analyzed"):
@@ -1249,17 +1281,24 @@ class MainWindow(QMainWindow):
         has_sample = (
             self._current_sample_id is not None and self._base_frame is not None
         )
+        supports_playback = has_sample and self._sample_supports_temporal_tracking()
         can_show_full = (
-            has_sample
+            supports_playback
             and not self._metric_analysis_view_active
             and self._preview_mode == "full"
         )
         can_show_metric = (
-            has_sample
+            supports_playback
             and self._metric_analysis_view_active
             and self._preview_mode == "cropped_tracking"
         )
-        self._set_sample_playback_visible(can_show_full or can_show_metric)
+        show_playback = can_show_full or can_show_metric
+        if hasattr(self, "_sample_playback_host"):
+            self._sample_playback_host.setVisible(show_playback)
+        spacer = getattr(self, "_bottom_chrome_spacer", None)
+        if spacer is not None:
+            spacer.setVisible(not show_playback)
+        self._set_sample_playback_visible(show_playback)
         total = max(0, int(self._total_frames))
         can_scrub_full = can_show_full and total > 0
         can_play_full = can_show_full and total > 1
@@ -1435,6 +1474,8 @@ class MainWindow(QMainWindow):
             sample_id,
         ):
             return None
+        if self._metric_analysis_media_type(sample_id) is SampleMediaType.IMAGE:
+            return self._resolve_image_orientation_preview(sample_id)
         draft = self._read_draft_tracking_payload(sample_id)
         draft_run_id = draft_analysis_run_id(draft)
         cached = self._tracking_results_by_sample.get(sample_id)
@@ -1463,6 +1504,41 @@ class MainWindow(QMainWindow):
             return None
 
         analysis = cropped_preview_analysis_from_draft(frames, draft)
+        analysis.valid_mask = self._saved_scientific_valid_mask_for_sample(
+            sample_id,
+            check.roi_oriented,
+        )
+        if analysis.cutoff_y_crop_px is None:
+            cutoff = self.__dict__.get("_cutoff_boundary")
+            if cutoff is None and self._project_root is not None:
+                ann = get_sample_annotation(self._project_root, sample_id)
+                _nucleus, cutoff = scientific_annotations_from_annotation(ann)
+            if cutoff is not None:
+                analysis.cutoff_y_crop_px = cutoff.to_crop_local(check.roi_oriented)
+        return analysis
+
+    def _resolve_image_orientation_preview(
+        self, sample_id: str
+    ) -> Optional[CroppedPreviewAnalysis]:
+        """Load the saved crop of an IMAGE sample for orientation inspection."""
+        draft = self._read_draft_structural_orientation_payload(sample_id)
+        if not draft or not draft.get("has_valid_result"):
+            return None
+        check = self._validate_current_roi()
+        if not check.ok or check.roi_oriented is None:
+            return None
+        path = self._sample_file_path()
+        if path is None or not path.exists():
+            return None
+        try:
+            frame = load_cropped_frame_from_image(
+                path,
+                self._orientation,
+                check.roi_oriented,
+            )
+        except Exception:
+            return None
+        analysis = cropped_preview_analysis_from_orientation_image(frame, draft)
         analysis.valid_mask = self._saved_scientific_valid_mask_for_sample(
             sample_id,
             check.roi_oriented,
@@ -1556,6 +1632,8 @@ class MainWindow(QMainWindow):
         if sid is None:
             self._show_metric_analysis_placeholder("Select a sample first.", sticky=True)
             return
+        if self._metric_analysis_media_type(sid) is SampleMediaType.IMAGE:
+            self._cropped_metric_mode = "orientation"
         check = self._validate_current_roi()
         if not check.ok or check.roi_oriented is None:
             message = check.message or (
@@ -1973,6 +2051,7 @@ class MainWindow(QMainWindow):
                 tracks_requested=template_view.tracks_requested,
                 valid_steps=template_view.valid_steps,
                 toward_nucleus_velocity=template_view.toward_nucleus_velocity,
+                toward_nucleus_px_per_frame=template_view.toward_nucleus_px_per_frame,
                 failure_reason=template_view.failure_reason,
                 analysis_seconds_per_frame=timing.analysis_seconds_per_frame,
                 timing_source=timing.timing_source,
@@ -2212,6 +2291,16 @@ class MainWindow(QMainWindow):
             return None
         return path
 
+    def _metric_analysis_media_type(self, sample_id: str | None) -> SampleMediaType:
+        """Media class for the sample currently open in Metric Analysis."""
+        sample = self.__dict__.get("_current_sample")
+        sid = str(sample_id or "")
+        if isinstance(sample, dict) and (
+            not sid or str(sample.get("sample_id", "")) == sid
+        ):
+            return media_type_from_sample_row(sample)
+        return SampleMediaType.VIDEO
+
     def _sample_media_type_for_id(self, sample_id: str | None) -> SampleMediaType:
         if not sample_id:
             return SampleMediaType.VIDEO
@@ -2410,15 +2499,11 @@ class MainWindow(QMainWindow):
                 self._metric_error_by_sample[sample_id] = True
                 return "error"
         else:
-            # IMAGE: no fabricated timing; clear video timing for this sample.
+            # IMAGE: orientation only. Do not read or apply temporal settings.
             if sample_id == self._current_sample_id:
                 self.__dict__["_timing"] = None
-            try:
-                params = self._tracking_params_for_sample(sample_id)
-                of_settings = self._optical_flow_settings_for_sample(sample_id)
-            except ValueError:
-                params = MotionIndexParams()
-                of_settings = OpticalFlowSettings()
+            params = MotionIndexParams()
+            of_settings = OpticalFlowSettings()
 
         self._metrics_inflight.add(sample_id)
         self._update_metric_freshness_label()
@@ -2538,7 +2623,6 @@ class MainWindow(QMainWindow):
                     "Run Metrics requires a Sample with valid Data, a cell boundary, "
                     "a Measurement Cutoff, and valid video timing."
                 )
-            self._status(message)
             if show_dialog_on_block:
                 gui_dialogs.warning(self, "Run Metrics", message)
             elif sid == self._current_sample_id:
@@ -2548,7 +2632,6 @@ class MainWindow(QMainWindow):
             snap = self._workflow_snapshot_for_current()
             reason = snap.run_metrics_block_reason()
             if reason is not None:
-                self._status(reason)
                 if show_dialog_on_block:
                     gui_dialogs.warning(self, "Run Metrics", reason)
                 self._sync_workflow_controls()
@@ -2629,21 +2712,14 @@ class MainWindow(QMainWindow):
         invalid_names = self._missing_roi_display_names_for_samples(ordered)
         if invalid_names:
             message = format_missing_roi_tooltip_for_samples(invalid_names)
-            self._status(message)
             if show_dialog_on_block:
                 gui_dialogs.warning(self, "Run Metrics", message)
             return
 
-        total = len(ordered)
-        for index, sid in enumerate(ordered, start=1):
-            label = self._sample_display_label_for_id(sid)
-            self._status(f"Running metrics {index} of {total}: {label}")
+        for sid in ordered:
             QApplication.processEvents()
             self.run_metrics_for_sample_id(sid, show_dialog_on_block=False)
 
-        self._status(
-            f"Metrics complete for {total} sample{'s' if total != 1 else ''}."
-        )
         self._update_metric_freshness_label()
         self._refresh_analysis_if_visible()
 
@@ -2654,7 +2730,6 @@ class MainWindow(QMainWindow):
         snap = self._workflow_snapshot_for_current()
         reason = snap.run_metrics_block_reason()
         if reason is not None:
-            self._status(reason)
             gui_dialogs.warning(self, "Run Metrics", reason)
             self._sync_workflow_controls()
             return
@@ -2811,7 +2886,9 @@ class MainWindow(QMainWindow):
         """Progressively reveal next setup actions from canonical state."""
         snap = self._workflow_snapshot_for_current()
         if self.__dict__.get("lbl_workflow_next") is not None:
-            self.lbl_workflow_next.setText(snap.next_action_hint())
+            hint = snap.next_action_hint()
+            self.lbl_workflow_next.setText(hint)
+            self.lbl_workflow_next.setVisible(bool(hint))
         self._refresh_nucleus_cutoff_alignment_hint()
         if self.__dict__.get("btn_select_nucleus") is not None:
             self.btn_select_nucleus.setEnabled(
@@ -2858,12 +2935,33 @@ class MainWindow(QMainWindow):
         self._update_sample_results_panel()
         self._sync_media_workbench_visibility(snap)
 
+    def _sample_supports_temporal_tracking(self) -> bool:
+        """True when the current sample's media class includes motion analysis."""
+        return (
+            self._sample_media_type_for_id(self._current_sample_id)
+            is SampleMediaType.VIDEO
+        )
+
+    def _sync_metric_settings_for_media(self) -> None:
+        """Show only the settings that apply to the current inspection mode."""
+        stack = self.__dict__.get("_metric_settings_stack")
+        spacer = self.__dict__.get("_metric_settings_spacer")
+        if stack is None and spacer is None:
+            return
+        mode = str(self.__dict__.get("_cropped_metric_mode") or "template")
+        show_mode_settings = self._sample_supports_temporal_tracking() and mode in (
+            "template",
+            "optical_flow",
+        )
+        if stack is not None and hasattr(stack, "setVisible"):
+            stack.setVisible(show_mode_settings)
+        if spacer is not None and hasattr(spacer, "setVisible"):
+            spacer.setVisible(not show_mode_settings)
+
     def _sync_media_workbench_visibility(self, snap) -> None:
         """Hide video-only controls for IMAGE samples; restore for VIDEO."""
         caps = snap.capabilities
         is_image = caps.is_image
-        if is_image:
-            self._set_sample_playback_visible(False)
         timing_label = self.__dict__.get("lbl_timing_detected")
         if timing_label is not None:
             timing_label.setVisible(False)
@@ -2892,18 +2990,21 @@ class MainWindow(QMainWindow):
             elif current in allowed:
                 self._cropped_metric_mode = current
             self._sync_metric_mode_combo()
+        self._sync_metric_settings_for_media()
+        if self.__dict__.get("btn_playback_toggle") is not None:
+            self._update_playback_controls_state()
 
     def _update_sample_results_panel(self) -> None:
         if self.__dict__.get("lbl_sample_results") is None:
             return
         sid = self._current_sample_id
         if not sid:
-            self.lbl_sample_results.setText("Sample Results\n\nSelect a sample.")
+            populate_sample_results_rows(self, (), detail="Select a sample.")
             return
         snap = self._workflow_snapshot_for_current()
         if not snap.metrics_present:
-            self.lbl_sample_results.setText(
-                "Sample Results\n\nRun Metrics to populate."
+            populate_sample_results_rows(
+                self, (), detail="Run Metrics to populate."
             )
             return
         template = self.load_latest_tracking_result_for_sample(sid)
@@ -2925,13 +3026,18 @@ class MainWindow(QMainWindow):
         orient_ok = (
             orientation is not None and orientation.status == "success"
         )
-        text = format_sample_results_summary(
+        rows = build_sample_result_rows(
             sparse_px=template.general_movement_px_per_frame if sparse_ok else None,
             sparse_um_s=template.general_movement if sparse_ok else None,
             of_px=of_view.general_movement_px_per_frame if of_ok else None,
             of_um_s=of_view.general_movement if of_ok else None,
             toward_nucleus_um_s=(
                 template.toward_nucleus_velocity
+                if sparse_ok and snap.has_nucleus
+                else None
+            ),
+            toward_nucleus_px=(
+                template.toward_nucleus_px_per_frame
                 if sparse_ok and snap.has_nucleus
                 else None
             ),
@@ -2944,17 +3050,21 @@ class MainWindow(QMainWindow):
             tracks_requested=template.tracks_requested if sparse_ok else None,
             timing_label=timing_label,
             timing_confirmed=timing_confirmed,
-            stale=snap.metrics_stale,
             has_nucleus=snap.has_nucleus,
             media_type=snap.media_type,
         )
-        self.lbl_sample_results.setText(text)
+        populate_sample_results_rows(self, rows, stale=snap.metrics_stale)
 
     def _update_metric_freshness_label(self) -> None:
         if hasattr(self, "lbl_metric_status"):
             sid = self._current_sample_id
-            status_line, last_line = self.render_metric_display_lines(sid)
-            self.lbl_metric_status.setText(status_line)
+            _, last_line = self.render_metric_display_lines(sid)
+            state = (
+                self._metric_state_for_sample(sid)
+                if sid
+                else "unavailable_no_roi"
+            )
+            self.lbl_metric_status.setText(render_metric_status_value(state))
             if hasattr(self, "lbl_last_analyzed"):
                 self.lbl_last_analyzed.setText(last_line)
         self._sync_workflow_controls()
@@ -3007,24 +3117,14 @@ class MainWindow(QMainWindow):
             self._sync_scientific_overlay()
         self._refresh_roi_preview_panel()
 
-    def _set_roi_save_status(self, text: str, *, saved: bool = True) -> None:
-        self.lbl_roi_save_status.setText(text)
-        apply_status_style(self.lbl_roi_save_status, saved=saved)
-
-    def _refresh_roi_save_status_from_context(self) -> None:
-        """Refresh ROI-only persistence/edit status for the current sample."""
-        if not hasattr(self, "lbl_roi_save_status"):
-            return
-        if self._current_sample is None:
-            self._set_roi_save_status("Select a sample", saved=False)
-            return
-        if self.__dict__.get("_cell_region") is None:
-            self._set_roi_save_status("Identifying cell boundary…", saved=False)
-            return
-        self._set_roi_save_status("Cell boundary saved", saved=True)
-
     def _autosave_roi(self, *, quiet: bool = True) -> bool:
-        """Persist the current annotation document, with or without RectROI."""
+        """Persist the current annotation document, with or without RectROI.
+
+        ``quiet`` is retained for callers. Save failures still surface through
+        the existing warning dialog because the inspector no longer shows a
+        save-status line.
+        """
+        del quiet
         if not isinstance(self._project_root, Path) or self._current_sample is None:
             return False
         has_roi = self.canvas.rect_roi() is not None
@@ -3032,9 +3132,7 @@ class MainWindow(QMainWindow):
         try:
             ann = self._current_annotation_dict(status=status, require_roi=False)
         except ValueError as exc:
-            self._set_roi_save_status("Unsaved changes", saved=False)
-            if not quiet:
-                QMessageBox.warning(self, "Save Cell Boundary", str(exc))
+            QMessageBox.warning(self, "Save Cell Boundary", str(exc))
             return False
 
         sid = ann["sample_id"]
@@ -3065,12 +3163,9 @@ class MainWindow(QMainWindow):
                 csv_update,
             )
         except OSError as exc:
-            self._set_roi_save_status(f"Could not save cell boundary: {exc}", saved=False)
-            self._status(f"Could not save cell boundary: {exc}")
-            if not quiet:
-                QMessageBox.warning(
-                    self, "Save Cell Boundary", f"Could not save cell boundary:\n{exc}"
-                )
+            QMessageBox.warning(
+                self, "Save Cell Boundary", f"Could not save cell boundary:\n{exc}"
+            )
             return False
 
         if new_status is not None:
@@ -3080,10 +3175,6 @@ class MainWindow(QMainWindow):
         self._roi_user_adjusted = False
         self._roi_autosave_pending = False
         self._metric_error_by_sample.pop(sid, None)
-        if has_roi:
-            self._set_roi_save_status("Cell boundary saved", saved=True)
-        else:
-            self._set_roi_save_status("Annotations saved", saved=True)
         new_key = self._scientific_state_key_from_annotation(ann)
         media = self._sample_media_type_for_id(sid)
         new_cal_key = calibration_state_key_from_annotation(ann)
@@ -3297,27 +3388,16 @@ class MainWindow(QMainWindow):
                 canvas.setCursor(Qt.CursorShape.CrossCursor)
             elif hasattr(canvas, "unsetCursor"):
                 canvas.unsetCursor()
-        if mode == "nucleus":
-            self._status(
-                "Click the nucleus center. Horizontal position is yours; "
-                "vertical position snaps to the Measurement Cutoff."
-            )
-        elif mode == "cutoff":
-            self._status("Click to place the horizontal cutoff.")
-        else:
-            self._status("")
-
     def _refresh_nucleus_cutoff_alignment_hint(self) -> None:
         label = self.__dict__.get("lbl_nucleus_cutoff_hint")
         if label is None or not hasattr(label, "setText"):
             return
         if bool(self.__dict__.get("_nucleus_cutoff_alignment_review")):
             label.setText(NUCLEUS_ALIGNMENT_REVIEW_HINT)
+            label.show()
             return
-        label.setText(
-            "Place the Measurement Cutoff through the nucleus, "
-            "then select the nucleus center."
-        )
+        label.setText("")
+        label.hide()
 
     def _mark_nucleus_cutoff_alignment_review(self) -> None:
         nucleus = self.__dict__.get("_nucleus_reference")
@@ -3350,7 +3430,6 @@ class MainWindow(QMainWindow):
         if sid:
             self._mark_draft_metrics_stale(sid)
         self._update_metric_freshness_label()
-        self._status("Nucleus center set on the Measurement Cutoff.")
 
     def on_cutoff_placed(self, y: float) -> None:
         self._cutoff_boundary = CutoffBoundary(y=y, source=CUTOFF_SOURCE_MANUAL)
@@ -3363,7 +3442,6 @@ class MainWindow(QMainWindow):
         if sid:
             self._mark_draft_metrics_stale(sid)
         self._update_metric_freshness_label()
-        self._status("Cutoff set.")
 
     def on_cutoff_dragged(self, y: float) -> None:
         previous = self.__dict__.get("_cutoff_boundary")
@@ -3412,7 +3490,6 @@ class MainWindow(QMainWindow):
         if sid:
             self._mark_draft_metrics_stale(sid)
         self._update_metric_freshness_label()
-        self._status("Nucleus cleared.")
 
     def _on_clear_cutoff(self) -> None:
         self._cutoff_boundary = None
@@ -3425,14 +3502,12 @@ class MainWindow(QMainWindow):
         if sid:
             self._mark_draft_metrics_stale(sid)
         self._update_metric_freshness_label()
-        self._status("Cutoff cleared.")
 
     def on_roi_changed(self, roi: Optional[RectROI]) -> None:
         if roi is None:
             return
         self._roi_user_adjusted = False
         self._roi_autosave_pending = True
-        self._set_roi_save_status("Cell boundary saved", saved=True)
         self._refresh_roi_preview_panel()
         self._sync_workflow_controls()
 
@@ -3611,14 +3686,12 @@ class MainWindow(QMainWindow):
         ):
             self._autosave_roi(quiet=True)
         self._update_metric_freshness_label()
-        self._status("Cell boundary updated.")
 
     def _on_clear_roi(self) -> None:
         self._exit_cropped_preview_mode()
         self.canvas.set_rect_roi(None)
         self._roi_user_adjusted = True
         self._roi_autosave_pending = False
-        self._set_roi_save_status("Cell boundary cleared", saved=False)
         self._persist_roi_cleared_for_current_sample()
         self._sync_scientific_overlay()
         self._update_metric_freshness_label()
@@ -3748,15 +3821,19 @@ class MainWindow(QMainWindow):
             )
             self._report_metric_view_blocked(message, quiet=quiet)
             return False
-        if not is_supported_video_path(path):
+        media = self._metric_analysis_media_type(self._current_sample_id)
+        if media is not SampleMediaType.IMAGE and not is_supported_video_path(path):
             message = (
-                "Only AVI and MP4 videos are supported."
+                "Only AVI and MP4 videos, or JPG, JPEG, PNG, TIF, and TIFF images, "
+                "are supported."
             )
             if quiet:
                 self._show_metric_analysis_placeholder(message)
             else:
                 QMessageBox.information(self, "Unsupported", message)
             return False
+        if media is SampleMediaType.IMAGE:
+            self._cropped_metric_mode = "orientation"
 
         sid = self._current_sample_id
         has_results = bool(
@@ -3766,7 +3843,7 @@ class MainWindow(QMainWindow):
                 or self._sample_has_persisted_metric_drafts(sid)
             )
         )
-        if not has_results:
+        if media is not SampleMediaType.IMAGE and not has_results:
             try:
                 params = self._tracking_params_from_ui()
             except ValueError as exc:
@@ -3790,8 +3867,6 @@ class MainWindow(QMainWindow):
                 self._report_metric_view_blocked(message, quiet=quiet)
                 return False
 
-        if not quiet:
-            self._status("Opening metric analysis view…")
         self._display_metric_analysis_view_for_current_sample(
             resume_playback=resume_playback,
         )
@@ -3859,11 +3934,11 @@ class MainWindow(QMainWindow):
         self.slider_sample_frame.setMaximum(max_index)
         self._show_cropped_preview_frame(0)
         if analysis.tracking_warning:
-            self._status(
-                f"{_METRIC_ANALYSIS_VIEW_LABEL} ready. {analysis.tracking_warning}"
+            gui_dialogs.warning(
+                self,
+                _METRIC_ANALYSIS_VIEW_LABEL,
+                analysis.tracking_warning,
             )
-        else:
-            self._status(f"{_METRIC_ANALYSIS_VIEW_LABEL} ready. Press Play to loop.")
         self._update_metric_analysis_button_visibility()
         self._refresh_roi_preview_panel()
 
@@ -4315,7 +4390,6 @@ class MainWindow(QMainWindow):
                 "Export Complete",
                 f"Exported {result['frame_count']} frame(s) to:\n{result.get('output_file')}",
             )
-            self._status(f"Processed {sid}")
         except FileExistsError as e:
             QMessageBox.warning(self, "Export ROI", str(e))
         except (MediaLoadError, OSError, ValueError) as e:
@@ -4788,9 +4862,6 @@ class MainWindow(QMainWindow):
         if load_after is not None:
             self._load_sample_from_tree_item(load_after)
 
-        self._status(
-            "Multi-select is limited to Samples in one Condition Group."
-        )
 
     def _on_explorer_item_selection_changed(self) -> None:
         self._normalize_explorer_selection()
@@ -4819,7 +4890,6 @@ class MainWindow(QMainWindow):
             )
             self._refresh_condition_group_combo()
             self._refresh_sample_list()
-            self._status(f"{status_msg}: {root}")
         except OSError as e:
             gui_dialogs.critical(self, "Project Error", str(e))
 
@@ -4901,7 +4971,6 @@ class MainWindow(QMainWindow):
             return
         self._refresh_condition_group_combo(select=record.id)
         self._refresh_sample_list()
-        self._status(f"Created Condition Group: {record.name}")
 
     def _on_rename_condition_group(self) -> None:
         if self._project_root is None:
@@ -4935,7 +5004,6 @@ class MainWindow(QMainWindow):
         self._refresh_sample_list()
         self._refresh_analysis_if_visible()
         self.update_tracking_result_panel()
-        self._status(f"Renamed Condition Group to: {renamed}")
 
     def _on_delete_condition_group(self) -> None:
         if self._project_root is None:
@@ -4975,7 +5043,6 @@ class MainWindow(QMainWindow):
         self._refresh_condition_group_combo()
         self._refresh_sample_list()
         self._refresh_analysis_if_visible()
-        self._status(f"Deleted Condition Group: {current_name}")
 
     def _on_filter_group_changed(self) -> None:
         """Legacy hook; filter combo is hidden — tree drives group selection."""
@@ -5151,9 +5218,6 @@ class MainWindow(QMainWindow):
         if failures:
             summary = format_sample_import_summary(results, total_selected=len(sources))
             gui_dialogs.warning(self, dialog_title, summary)
-        elif len(sources) > 1:
-            summary = format_sample_import_summary(results, total_selected=len(sources))
-            self._status(summary.split("\n", 1)[0])
         return results
 
     def _on_explorer_external_files_dropped(
@@ -5212,11 +5276,12 @@ class MainWindow(QMainWindow):
             self._loaded_annotation_source
         ).startswith("auto_suggested")
         if suggested:
-            if self._autosave_roi(quiet=True):
-                self._status(f"Auto-suggested ROI for {sid}")
+            self._autosave_roi(quiet=True)
         else:
-            self._set_roi_save_status(
-                "Could not auto-suggest an ROI — mark one manually.", saved=False
+            gui_dialogs.warning(
+                self,
+                "Cell Boundary",
+                "Could not auto-suggest an ROI — mark one manually.",
             )
         self._update_metric_freshness_label()
 
@@ -5541,7 +5606,6 @@ class MainWindow(QMainWindow):
                 placeholder=self._SELECT_SAMPLE_HINT,
             )
             self.update_tracking_result_panel()
-            self._refresh_roi_save_status_from_context()
             return
         if not self._is_sample_tree_item(current):
             return
@@ -5603,7 +5667,6 @@ class MainWindow(QMainWindow):
         finally:
             self._preview_page.setUpdatesEnabled(True)
             self._preview_page.update()
-        self._refresh_roi_save_status_from_context()
         self._update_metric_freshness_label()
 
     def _sample_file_path(self) -> Optional[Path]:
@@ -5670,7 +5733,6 @@ class MainWindow(QMainWindow):
             self._roi_user_adjusted = False
             self._roi_autosave_pending = False
             self._update_orientation_label()
-            self._refresh_roi_save_status_from_context()
             self._refresh_roi_preview_panel()
             # Saved CellRegion is authoritative; generate only when missing (legacy).
             had_saved_cell = self._cell_region is not None
@@ -5829,18 +5891,6 @@ class MainWindow(QMainWindow):
         self._clear_calibration_validation_error()
         self._commit_scientific_calibration(
             previous.with_microns_per_pixel(value, source=source)
-        )
-
-    def _apply_acquisition_interval_preset(self, seconds: float) -> None:
-        previous = self._current_scientific_calibration()
-        source = (
-            CALIBRATION_SOURCE_PROTOCOL_DEFAULT
-            if math.isclose(float(seconds), 60.0, rel_tol=0.0, abs_tol=1e-12)
-            else CALIBRATION_SOURCE_RESEARCHER_ENTERED
-        )
-        self._clear_calibration_validation_error()
-        self._commit_scientific_calibration(
-            previous.with_acquisition_interval(float(seconds), source=source)
         )
 
     def _show_calibration_validation_error(self, message: str) -> None:
@@ -6133,7 +6183,6 @@ class MainWindow(QMainWindow):
             self._set_preview_mode_banner(None)
             self.update_tracking_result_panel()
             self._update_metric_analysis_button_visibility()
-        self._refresh_roi_save_status_from_context()
         self._update_metric_freshness_label()
         return True
 
@@ -6196,7 +6245,6 @@ class MainWindow(QMainWindow):
         try:
             result = set_custom_export_name(self._project_root, sid, custom)
             self._current_sample.update(result)
-            self._status(f"Export name: {result['final_export_name']}")
         except ValueError as e:
             gui_dialogs.warning(self, "Export Name", str(e))
             self.edit_export_name.blockSignals(True)
@@ -6220,7 +6268,6 @@ class MainWindow(QMainWindow):
         migrate_workspace_schema(self._project_root)
         repair_batch_registry(self._project_root)
         self._refresh_sample_list()
-        self._status("Workspace refreshed")
 
     def _menu_open_workspace_folder(self) -> None:
         if self._project_root is None:
@@ -6555,7 +6602,6 @@ class MainWindow(QMainWindow):
         self.reset_preview_state(clear_image=True)
         self._after_import_refresh(group=group, batch_name=final_batch_name)
         self._refresh_analysis_if_visible()
-        self._status(f"Replaced data for {final_batch_name} with {source.name}")
 
     def _ctx_rename_batch(self, group: str, batch_name: str) -> None:
         if self._project_root is None:
@@ -6665,7 +6711,6 @@ class MainWindow(QMainWindow):
             self._invalidate_tracking_result_for_sample(sample_id)
             self._set_active_sample(None)
             self._after_purge_refresh()
-            self._status(f"Deleted {sample_id} from sample")
             if group and batch_name and not batch_has_samples(
                 self._project_root, group, batch_name
             ):
@@ -6823,8 +6868,6 @@ class MainWindow(QMainWindow):
                 f"Deleted {deleted} of {len(targets)} sample(s).\n\n"
                 f"Failed:\n{failed_text}",
             )
-        elif deleted:
-            self._status(f"Deleted {deleted} sample{'s' if deleted != 1 else ''}.")
 
     def _ctx_delete_batch(self, group: str, batch_name: str) -> None:
         if self._project_root is None:
@@ -6837,7 +6880,6 @@ class MainWindow(QMainWindow):
             self._set_active_sample(None)
             self._after_purge_refresh()
             self._refresh_analysis_if_visible()
-            self._status(f'Deleted Sample "{sample_name}"')
         except (ValueError, OSError) as e:
             gui_dialogs.warning(self, "Delete Sample", str(e))
 
@@ -6882,7 +6924,6 @@ class MainWindow(QMainWindow):
         try:
             delete_empty_batch(self._project_root, group, batch_name)
             self._after_purge_refresh()
-            self._status(f"Deleted empty sample {sample_label}")
         except ValueError as e:
             gui_dialogs.warning(self, "Delete Sample", str(e))
 
@@ -6895,9 +6936,6 @@ class MainWindow(QMainWindow):
 
     def _menu_review_batch(self) -> None:
         self._refresh_sample_list()
-        self._status(
-            "Review propagated annotations and adjust each ROI as needed."
-        )
 
     def _menu_how_to_run(self) -> None:
         readme = resource_path("README.md")

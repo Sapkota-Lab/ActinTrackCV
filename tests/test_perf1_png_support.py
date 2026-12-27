@@ -169,7 +169,7 @@ class PngImportWorkflowTests(unittest.TestCase):
             media_type=SampleMediaType.IMAGE,
         )
         self.assertIn("F-actin Orientation", text)
-        self.assertIn("12.5°", text)
+        self.assertIn("12.500°", text)
         self.assertNotIn("Acquisition Interval", text)
         self.assertNotIn("General Movement", text)
 

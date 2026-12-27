@@ -18,8 +18,11 @@ def format_local_datetime(dt: datetime) -> str:
     return f"{local.strftime('%b')} {local.day}, {local.year}, {hour}:{local.minute:02d} {ampm}"
 
 
-def render_metric_status_text(state: MetricState) -> str:
-    """Short metric workflow status (never includes a timestamp)."""
+METRIC_STATUS_CAPTION = "Metric status"
+
+
+def render_metric_status_value(state: MetricState) -> str:
+    """Metric workflow status value shown beside the Metric status label."""
     mapping = {
         "unavailable_no_roi": "Not analyzed",
         "not_analyzed": "No Metrics",
@@ -28,8 +31,12 @@ def render_metric_status_text(state: MetricState) -> str:
         "analyzed": "Analyzed",
         "stale": "Stale",
     }
-    label = mapping.get(state, "Not analyzed")
-    return f"Metric status: {label}"
+    return mapping.get(state, "Not analyzed")
+
+
+def render_metric_status_text(state: MetricState) -> str:
+    """Short metric workflow status (never includes a timestamp)."""
+    return f"{METRIC_STATUS_CAPTION}: {render_metric_status_value(state)}"
 
 
 def render_last_analyzed_text(timestamp: Optional[datetime]) -> str:

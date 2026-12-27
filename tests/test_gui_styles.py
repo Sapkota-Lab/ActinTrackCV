@@ -64,6 +64,16 @@ class GuiStylesTests(unittest.TestCase):
     def test_panel_margin_constants(self) -> None:
         self.assertEqual(gui_styles.PANEL_MARGIN, 6)
         self.assertEqual(gui_styles.PANEL_INNER_MARGIN, 8)
+        self.assertEqual(gui_styles.INSPECTOR_LEFT_MARGIN, 8)
+        self.assertEqual(gui_styles.INSPECTOR_RIGHT_MARGIN_BASE, 8)
+        self.assertGreaterEqual(gui_styles.INSPECTOR_RIGHT_CONTENT_INSET, 6)
+        self.assertLessEqual(gui_styles.INSPECTOR_RIGHT_CONTENT_INSET, 8)
+        self.assertEqual(
+            gui_styles.INSPECTOR_RIGHT_MARGIN,
+            gui_styles.INSPECTOR_RIGHT_MARGIN_BASE
+            + gui_styles.INSPECTOR_RIGHT_CONTENT_INSET,
+        )
+        self.assertEqual(gui_styles.INSPECTOR_BOTTOM_MARGIN, 8)
 
     def test_metric_status_panel_style_tokens(self) -> None:
         self.assertEqual(gui_styles.METRIC_STATUS_PANEL_OBJECT_NAME, "metricStatusPanel")
@@ -74,7 +84,11 @@ class GuiStylesTests(unittest.TestCase):
         self.assertIn("transparent", gui_styles.STYLE_METRIC_STATUS_PANEL)
         self.assertIn("border: none", gui_styles.STYLE_METRIC_STATUS_PANEL)
         self.assertEqual(gui_styles.METRIC_STATUS_INNER_SPACING, 6)
-        self.assertEqual(gui_styles.METRIC_STATUS_LABEL_SPACING, 2)
+        self.assertEqual(
+            gui_styles.METRIC_STATUS_LABEL_SPACING,
+            gui_styles.SAMPLE_RESULTS_ROW_SPACING,
+        )
+        self.assertEqual(gui_styles.METRIC_STATUS_TOP_SPACING, 11)
 
     def test_playback_control_size_tokens(self) -> None:
         self.assertEqual(gui_styles.PLAYBACK_FRAME_LABEL_MIN_WIDTH, 72)
@@ -163,7 +177,7 @@ class GuiStylesTests(unittest.TestCase):
         )
         self.assertIn("::drop-down", gui_styles.STYLE_WORKBENCH_SETTINGS_COMBO)
         self.assertIn(
-            f"min-height: {gui_styles.WORKBENCH_CONTROL_HEIGHT}px",
+            f"min-height: {gui_styles.WORKBENCH_ACTION_CONTENT_HEIGHT}px",
             gui_styles.STYLE_WORKBENCH_ACTION_BUTTON,
         )
         self.assertIn("border: 1px solid", gui_styles.STYLE_WORKBENCH_ACTION_BUTTON)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -11,8 +12,8 @@ from typing import Any, Optional
 
 import pandas as pd
 
+from actintrack_app.explorer_sidebar import sample_sidebar_display_label
 from actintrack_app.sample_registry import (
-    display_sample_label,
     list_samples,
     sanitize_sample_name,
     sync_registry_from_data_files,
@@ -21,6 +22,7 @@ from actintrack_app.export_naming import motion_index_summary_json_path
 from actintrack_app.metadata import load_samples_csv
 from actintrack_app.project_manager import get_processed_batch_dir
 from actintrack_app.condition_group_manager import list_condition_group_records
+from actintrack_app.timing_provenance import implied_px_per_frame
 from actintrack_app.utils import (
     METADATA_DIR,
     SAMPLES_CSV,
@@ -29,6 +31,222 @@ from actintrack_app.utils import (
 )
 
 DRAFT_TRACKING_DIR = "draft_tracking"
+
+
+def _optional_number(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def analysis_run_calibration_from_payload(
+    data: dict[str, Any] | None,
+) -> tuple[Optional[float], Optional[float]]:
+    """Return (seconds_per_frame, microns_per_pixel) from a persisted analysis run.
+
+    Uses only values stored with that run. Does not read current sample settings
+    or apply legacy defaults.
+    """
+    if not isinstance(data, dict):
+        return None, None
+    cal = data.get("scientific_calibration")
+    params = data.get("parameters") or data.get("settings") or {}
+    tracking = data.get("tracking_result")
+    tracking_params = (
+        tracking.get("parameters") if isinstance(tracking, dict) else None
+    )
+    timing = data.get("timing_provenance") or data.get("timing") or {}
+
+    def _first(*values: Any) -> Optional[float]:
+        for value in values:
+            number = _optional_number(value)
+            if number is not None and number > 0:
+                return number
+        return None
+
+    seconds = _first(
+        cal.get("acquisition_interval_s") if isinstance(cal, dict) else None,
+        timing.get("analysis_seconds_per_frame") if isinstance(timing, dict) else None,
+        timing.get("seconds_per_frame") if isinstance(timing, dict) else None,
+        params.get("seconds_per_frame") if isinstance(params, dict) else None,
+        tracking_params.get("seconds_per_frame")
+        if isinstance(tracking_params, dict)
+        else None,
+    )
+    microns = _first(
+        cal.get("microns_per_pixel") if isinstance(cal, dict) else None,
+        params.get("microns_per_pixel") if isinstance(params, dict) else None,
+        tracking_params.get("microns_per_pixel")
+        if isinstance(tracking_params, dict)
+        else None,
+    )
+    return seconds, microns
+
+
+def general_movement_px_from_payload(
+    data: dict[str, Any] | None,
+    general_movement_um_s: Optional[float] = None,
+) -> Optional[float]:
+    """Existing sparse-tracking px/frame: persisted mean displacement, else run inversion."""
+    if not isinstance(data, dict):
+        return None
+    tracking = data.get("tracking_result") or {}
+    summary = tracking.get("summary") if isinstance(tracking, dict) else None
+    if isinstance(summary, dict):
+        px = _optional_number(summary.get("mean_displacement_px_per_frame"))
+        if px is not None:
+            return px
+    px = _optional_number(data.get("mean_displacement_px_per_frame"))
+    if px is not None:
+        return px
+    if general_movement_um_s is None:
+        general_movement_um_s = _optional_number(
+            data.get(
+                "absolute_velocity_index_um_per_s",
+                data.get("general_movement_index_um_per_s"),
+            )
+        )
+    seconds, microns = analysis_run_calibration_from_payload(data)
+    if (
+        general_movement_um_s is None
+        or seconds is None
+        or microns is None
+    ):
+        return None
+    try:
+        return implied_px_per_frame(
+            general_movement_um_s,
+            seconds_per_frame=seconds,
+            microns_per_pixel=microns,
+        )
+    except ValueError:
+        return None
+
+
+def optical_flow_px_from_payload(data: dict[str, Any] | None) -> Optional[float]:
+    """Existing optical-flow px/frame from the persisted mean magnitude."""
+    if not isinstance(data, dict):
+        return None
+    return _optional_number(data.get("mean_magnitude_px_frame"))
+
+
+def _nucleus_xy_from_payload(data: dict[str, Any]) -> tuple[float, float] | None:
+    for candidate in (
+        data.get("nucleus_reference"),
+        (data.get("tracking_result") or {}).get("nucleus_reference")
+        if isinstance(data.get("tracking_result"), dict)
+        else None,
+    ):
+        if not isinstance(candidate, dict):
+            continue
+        x = _optional_number(candidate.get("x_px"))
+        y = _optional_number(candidate.get("y_px"))
+        if x is not None and y is not None:
+            return x, y
+    return None
+
+
+def toward_nucleus_px_from_tracks(data: dict[str, Any] | None) -> Optional[float]:
+    """Time-weighted signed toward-nucleus displacement in px/frame from persisted tracks."""
+    if not isinstance(data, dict):
+        return None
+    nucleus = _nucleus_xy_from_payload(data)
+    tracking = data.get("tracking_result")
+    if nucleus is None or not isinstance(tracking, dict):
+        return None
+    tracks = tracking.get("tracks") or []
+    total_toward_px = 0.0
+    total_intervals = 0
+    used = False
+    nx, ny = nucleus
+    for track in tracks:
+        if not isinstance(track, dict):
+            continue
+        points = track.get("points") or []
+        if len(points) < 2:
+            continue
+        for prev, curr in zip(points, points[1:]):
+            if not isinstance(prev, dict) or not isinstance(curr, dict):
+                continue
+            px0 = _optional_number(prev.get("x_px"))
+            py0 = _optional_number(prev.get("y_px"))
+            px1 = _optional_number(curr.get("x_px"))
+            py1 = _optional_number(curr.get("y_px"))
+            if None in (px0, py0, px1, py1):
+                continue
+            gap = 1
+            prev_frame = prev.get("frame_index")
+            curr_frame = curr.get("frame_index")
+            try:
+                if prev_frame is not None and curr_frame is not None:
+                    gap = max(1, int(curr_frame) - int(prev_frame))
+            except (TypeError, ValueError):
+                gap = 1
+            previous_distance = math.hypot(px0 - nx, py0 - ny)
+            current_distance = math.hypot(px1 - nx, py1 - ny)
+            total_toward_px += previous_distance - current_distance
+            total_intervals += gap
+            used = True
+    if not used or total_intervals <= 0:
+        return None
+    return total_toward_px / float(total_intervals)
+
+
+def toward_nucleus_px_from_payload(data: dict[str, Any] | None) -> Optional[float]:
+    """Toward Nucleus px/frame from a persisted tracking run.
+
+    Prefers reconstruction from stored pixel coordinates. Falls back to inverting
+    the persisted µm/s result with that run's calibration. Never uses rounded UI
+    values or current sample settings.
+    """
+    if not isinstance(data, dict):
+        return None
+    stored = _optional_number(data.get("toward_nucleus_velocity_px_per_frame"))
+    if stored is not None:
+        return stored
+    reconstructed = toward_nucleus_px_from_tracks(data)
+    if reconstructed is not None:
+        return reconstructed
+    um_s = _optional_number(data.get("toward_nucleus_velocity_um_per_s"))
+    seconds, microns = analysis_run_calibration_from_payload(data)
+    if um_s is None or seconds is None or microns is None:
+        return None
+    try:
+        return implied_px_per_frame(
+            um_s,
+            seconds_per_frame=seconds,
+            microns_per_pixel=microns,
+        )
+    except ValueError:
+        return None
+
+
+def sample_analysis_display_name(
+    batch: dict[str, Any],
+    data_rows: list[dict[str, Any]],
+) -> str:
+    """Explorer-consistent sample name for Analysis tables."""
+    if data_rows:
+        row = dict(data_rows[0])
+        if not str(row.get("batch_name", "")).strip():
+            row["batch_name"] = str(batch.get("batch_name", "")).strip()
+        return sample_sidebar_display_label(row)
+    batch_name = str(batch.get("batch_name", "")).strip()
+    if batch_name:
+        return sample_sidebar_display_label(
+            {
+                "batch_name": batch_name,
+                "original_filename": "",
+                "sample_id": "",
+            }
+        )
+    return "Sample"
 
 
 @dataclass(frozen=True)
@@ -50,6 +268,9 @@ class SampleMetrics:
     of_has_valid_result: bool = False
     of_failure_reason: str = ""
     toward_nucleus_velocity: Optional[float] = None
+    general_movement_px_per_frame: Optional[float] = None
+    of_general_movement_px_per_frame: Optional[float] = None
+    toward_nucleus_px_per_frame: Optional[float] = None
     orientation_mean_deg: Optional[float] = None
     orientation_median_deg: Optional[float] = None
     orientation_measurement_count: Optional[int] = None
@@ -67,6 +288,7 @@ class SampleAnalysisRow:
     data_status: str
     metrics: SampleMetrics = field(default_factory=SampleMetrics)
     sample_ids: tuple[str, ...] = ()
+    condition_group_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -89,6 +311,13 @@ class BreedSummaryRow:
     avg_orientation_median_deg: Optional[float] = None
     samples_with_orientation_results: int = 0
     samples_with_toward_nucleus_results: int = 0
+    avg_general_movement_px_per_frame: Optional[float] = None
+    avg_of_general_movement_px_per_frame: Optional[float] = None
+    avg_toward_nucleus_px_per_frame: Optional[float] = None
+    samples_with_general_movement_px_results: int = 0
+    samples_with_of_px_results: int = 0
+    samples_with_toward_nucleus_px_results: int = 0
+    condition_group_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -102,6 +331,10 @@ class BreedComparisonRow:
     avg_orientation_median_deg: Optional[float] = None
     avg_of_general_movement: Optional[float] = None
     valid_sample_count: int = 0
+    avg_general_movement_px_per_frame: Optional[float] = None
+    avg_of_general_movement_px_per_frame: Optional[float] = None
+    avg_toward_nucleus_px_per_frame: Optional[float] = None
+    condition_group_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -135,15 +368,6 @@ def _motion_index_path_for_row(root: Path, row: dict[str, Any]) -> Optional[Path
         final_name,
     )
     return path if path.is_file() else None
-
-
-def _optional_number(value: Any) -> Optional[float]:
-    if value is None or value == "":
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _parse_tracking_payload(data: dict[str, Any], *, source_path: Path) -> SampleMetrics:
@@ -184,6 +408,7 @@ def _parse_tracking_payload(data: dict[str, Any], *, source_path: Path) -> Sampl
         except OSError:
             updated = None
 
+    toward_um_s = _optional_number(data.get("toward_nucleus_velocity_um_per_s"))
     return SampleMetrics(
         downward_velocity=downward,
         general_movement=general,
@@ -193,8 +418,10 @@ def _parse_tracking_payload(data: dict[str, Any], *, source_path: Path) -> Sampl
         confidence=confidence,
         result_updated_at=updated,
         has_valid_result=True,
-        toward_nucleus_velocity=_optional_number(
-            data.get("toward_nucleus_velocity_um_per_s")
+        toward_nucleus_velocity=toward_um_s,
+        general_movement_px_per_frame=general_movement_px_from_payload(data, general),
+        toward_nucleus_px_per_frame=(
+            toward_nucleus_px_from_payload(data) if toward_um_s is not None else None
         ),
     )
 
@@ -262,6 +489,7 @@ def _parse_optical_flow_payload(data: dict[str, Any]) -> SampleMetrics:
         of_directionality_ratio=_opt_float("optical_flow_directionality_ratio"),
         of_valid_pixel_fraction=_opt_float("optical_flow_valid_pixel_fraction"),
         of_has_valid_result=True,
+        of_general_movement_px_per_frame=optical_flow_px_from_payload(data),
     )
 
 
@@ -336,6 +564,9 @@ def _merge_sample_metrics(
         of_has_valid_result=optical_flow.of_has_valid_result,
         of_failure_reason=optical_flow.of_failure_reason,
         toward_nucleus_velocity=template.toward_nucleus_velocity,
+        general_movement_px_per_frame=template.general_movement_px_per_frame,
+        of_general_movement_px_per_frame=optical_flow.of_general_movement_px_per_frame,
+        toward_nucleus_px_per_frame=template.toward_nucleus_px_per_frame,
         orientation_mean_deg=structural_orientation.orientation_mean_deg,
         orientation_median_deg=structural_orientation.orientation_median_deg,
         orientation_measurement_count=(
@@ -384,11 +615,13 @@ def compute_sample_analysis(
     breed: str,
     batch: dict[str, Any],
     data_rows: list[dict[str, Any]],
+    *,
+    condition_group_id: str = "",
 ) -> SampleAnalysisRow:
     batch_name = str(batch.get("batch_name", ""))
-    batch_num = int(batch.get("batch_number", 1) or 1)
-    sample_label = display_sample_label(batch_num, batch_name)
+    sample_label = sample_analysis_display_name(batch, data_rows)
     sample_ids = tuple(str(r.get("sample_id", "")).strip() for r in data_rows if r.get("sample_id"))
+    group_id = str(condition_group_id or "").strip()
 
     if not data_rows:
         return SampleAnalysisRow(
@@ -398,6 +631,7 @@ def compute_sample_analysis(
             status="No data imported",
             data_status="No data",
             sample_ids=sample_ids,
+            condition_group_id=group_id,
         )
 
     primary = data_rows[0]
@@ -450,6 +684,7 @@ def compute_sample_analysis(
         data_status=_data_status_label(data_rows),
         metrics=metrics,
         sample_ids=sample_ids,
+        condition_group_id=group_id,
     )
 
 
@@ -468,6 +703,8 @@ def _std(values: list[float]) -> Optional[float]:
 def compute_breed_analysis(
     breed: str,
     sample_rows: list[SampleAnalysisRow],
+    *,
+    condition_group_id: str = "",
 ) -> BreedSummaryRow:
     valid = [r for r in sample_rows if r.metrics.has_valid_result]
     downward = [
@@ -502,6 +739,21 @@ def compute_breed_analysis(
         for r in valid
         if r.metrics.toward_nucleus_velocity is not None
     ]
+    general_px = [
+        r.metrics.general_movement_px_per_frame
+        for r in valid
+        if r.metrics.general_movement_px_per_frame is not None
+    ]
+    of_px = [
+        r.metrics.of_general_movement_px_per_frame
+        for r in of_valid
+        if r.metrics.of_general_movement_px_per_frame is not None
+    ]
+    toward_nucleus_px = [
+        r.metrics.toward_nucleus_px_per_frame
+        for r in valid
+        if r.metrics.toward_nucleus_px_per_frame is not None
+    ]
     orientation_valid = [
         r for r in sample_rows if r.metrics.orientation_has_valid_result
     ]
@@ -510,6 +762,9 @@ def compute_breed_analysis(
         for r in orientation_valid
         if r.metrics.orientation_median_deg is not None
     ]
+    group_id = str(condition_group_id or "").strip()
+    if not group_id and sample_rows:
+        group_id = str(sample_rows[0].condition_group_id or "").strip()
 
     return BreedSummaryRow(
         breed=breed,
@@ -530,6 +785,13 @@ def compute_breed_analysis(
         avg_orientation_median_deg=_mean(orientation_medians),
         samples_with_orientation_results=len(orientation_valid),
         samples_with_toward_nucleus_results=len(toward_nucleus),
+        avg_general_movement_px_per_frame=_mean(general_px),
+        avg_of_general_movement_px_per_frame=_mean(of_px),
+        avg_toward_nucleus_px_per_frame=_mean(toward_nucleus_px),
+        samples_with_general_movement_px_results=len(general_px),
+        samples_with_of_px_results=len(of_px),
+        samples_with_toward_nucleus_px_results=len(toward_nucleus_px),
+        condition_group_id=group_id,
     )
 
 
@@ -563,6 +825,16 @@ def build_breed_comparisons(summaries: list[BreedSummaryRow]) -> list[BreedCompa
                 ),
                 avg_of_general_movement=summary.avg_of_general_movement,
                 valid_sample_count=summary.samples_with_results,
+                avg_general_movement_px_per_frame=(
+                    summary.avg_general_movement_px_per_frame
+                ),
+                avg_of_general_movement_px_per_frame=(
+                    summary.avg_of_general_movement_px_per_frame
+                ),
+                avg_toward_nucleus_px_per_frame=(
+                    summary.avg_toward_nucleus_px_per_frame
+                ),
+                condition_group_id=summary.condition_group_id,
             )
         )
     return out
@@ -615,11 +887,23 @@ def build_analysis_report(root: Path) -> AnalysisReport:
                 else:
                     sub = df.iloc[0:0]
                 data_rows = [row.to_dict() for _, row in sub.iterrows()]
-            row = compute_sample_analysis(root, breed_display, batch, data_rows)
+            row = compute_sample_analysis(
+                root,
+                breed_display,
+                batch,
+                data_rows,
+                condition_group_id=gid,
+            )
             breed_sample_rows.append(row)
             sample_details.append(row)
 
-        breed_summaries.append(compute_breed_analysis(breed_display, breed_sample_rows))
+        breed_summaries.append(
+            compute_breed_analysis(
+                breed_display,
+                breed_sample_rows,
+                condition_group_id=gid,
+            )
+        )
 
     empty_message = ""
     if not any_samples:

@@ -262,7 +262,7 @@ class WorkflowReadinessUx4Tests(unittest.TestCase):
         )
         self.assertIn("SAMPLE RESULTS", text)
         self.assertIn("General Movement", text)
-        self.assertIn("8.18 px/frame", text)
+        self.assertIn("8.180 px/frame", text)
         self.assertIn("Optical Flow", text)
         self.assertIn("Toward Nucleus", text)
         self.assertNotIn("F-actin Orientation", text)
@@ -286,19 +286,23 @@ class WorkbenchLayoutUx4Tests(unittest.TestCase):
         self.assertNotIn("btn_confirm_timing", gui)
         self.assertIn("Acquisition Interval", layout)
         setup = layout.split("def build_roi_preview_panel", 1)[1].split(
-            "def build_roi_workflow_strip", 1
+            "def build_metric_status_labels_row", 1
         )[0]
         self.assertIn("slider_cell_boundary", setup)
         self.assertIn("Select Nucleus", setup)
         self.assertIn("Measurement Cutoff", setup)
         self.assertNotIn("window.lbl_sample_results", setup)
 
-    def test_sample_results_remain_beside_video(self) -> None:
+    def test_sample_results_are_in_the_right_inspector(self) -> None:
         layout = _read("actintrack_app/gui_layout_builders.py")
-        images = layout.split("def build_preview_images_panel", 1)[1].split(
+        inspector = layout.split("def build_right_inspector", 1)[1].split(
             "def build_sample_results_beside_canvas", 1
         )[0]
-        self.assertIn("build_sample_results_beside_canvas(window)", images)
+        images = layout.split("def build_preview_images_panel", 1)[1].split(
+            "def build_right_inspector", 1
+        )[0]
+        self.assertIn("build_sample_results_beside_canvas(window)", inspector)
+        self.assertNotIn("build_sample_results_beside_canvas(window)", images)
 
     def test_no_stale_roi_saved_primary_copy(self) -> None:
         combined = (
@@ -337,8 +341,7 @@ class WorkbenchControlStyleTests(unittest.TestCase):
             "Run Metrics",
             "Select Nucleus",
             "Clear",
-            "Advanced: Adjust Cutoff",
-            "Clear Cutoff",
+            "Return to Full Preview",
         )
         buttons = []
         for name in names:
@@ -361,14 +364,8 @@ class WorkbenchControlStyleTests(unittest.TestCase):
             "apply_workbench_action_button(window.btn_clear_nucleus, expanding=True)",
             layout,
         )
-        self.assertIn(
-            "apply_workbench_action_button(window.btn_advanced_cutoff, expanding=True)",
-            layout,
-        )
-        self.assertIn(
-            "apply_workbench_action_button(window.btn_clear_cutoff, expanding=True)",
-            layout,
-        )
+        self.assertNotIn("btn_advanced_cutoff", layout)
+        self.assertNotIn("btn_clear_cutoff", layout)
 
 
 class GuiTimingIntegrationTests(unittest.TestCase):
