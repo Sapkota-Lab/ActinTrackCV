@@ -428,6 +428,124 @@ class VideoStructuralDisplayGuiTests(unittest.TestCase):
         finally:
             window.close()
 
+    def _bind_structural_inspection(self, window: MainWindow, sample_id: str):
+        row = window._sample_row_for_id(sample_id)
+        window._set_active_sample(row)
+        window._load_sample_data_context()
+        window._cropped_metric_mode = "orientation"
+        analysis = window._resolve_metric_preview_analysis_for_sample(sample_id)
+        self.assertIsNotNone(analysis)
+        assert analysis is not None
+        session = window._bind_metric_analysis_inspection(analysis)
+        window._metric_analysis_session = session
+        window._cropped_preview = analysis
+        return analysis, session
+
+    def test_inactive_view_rerun_invalidates_structural_inspection_cache(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        try:
+            with patch.object(window, "_timing_from_sample_video", return_value=None):
+                self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+            first = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(first)
+            assert first is not None
+            _analysis, session = self._bind_structural_inspection(window, sample_id)
+            self.assertEqual(session.video_structural_snapshot.run_id, first.run_id)
+            window._metric_analysis_view_active = False
+            with patch.object(window, "_timing_from_sample_video", return_value=None):
+                self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+            disk = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(disk)
+            assert disk is not None
+            self.assertNotEqual(disk.run_id, first.run_id)
+            cached = window._current_video_structural_snapshot_for_inspection(sample_id)
+            self.assertIsNotNone(cached)
+            assert cached is not None
+            self.assertEqual(cached.run_id, disk.run_id)
+            leftover = window._metric_analysis_session
+            if leftover is not None:
+                self.assertEqual(
+                    leftover.video_structural_snapshot.run_id, disk.run_id
+                )
+        finally:
+            window.close()
+
+    def test_active_view_rerun_rebinds_structural_inspection_cache(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        try:
+            with patch.object(window, "_timing_from_sample_video", return_value=None):
+                self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+            first = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(first)
+            assert first is not None
+            self._bind_structural_inspection(window, sample_id)
+            window._metric_analysis_view_active = True
+            with patch.object(window, "_timing_from_sample_video", return_value=None):
+                self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+            disk = load_video_structural_orientation_snapshot(root, sample_id)
+            cached = window._current_video_structural_snapshot_for_inspection(sample_id)
+            self.assertIsNotNone(disk)
+            self.assertIsNotNone(cached)
+            assert disk is not None and cached is not None
+            self.assertNotEqual(disk.run_id, first.run_id)
+            self.assertEqual(cached.run_id, disk.run_id)
+        finally:
+            window.close()
+
+    def test_failed_rerun_does_not_keep_old_inspection_session_as_current(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        try:
+            with patch.object(window, "_timing_from_sample_video", return_value=None):
+                self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+            first = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(first)
+            assert first is not None
+            self._bind_structural_inspection(window, sample_id)
+            window._metric_analysis_view_active = False
+            with patch.object(
+                window, "_timing_from_sample_video", return_value=None
+            ), patch(
+                "actintrack_app.gui.compute_and_persist_video_structural_orientation",
+                side_effect=OSError("orientation failure"),
+            ):
+                self.assertEqual(window.run_metrics_for_sample_id(sample_id), "error")
+            kept = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(kept)
+            assert kept is not None
+            self.assertEqual(kept.run_id, first.run_id)
+            self.assertIsNone(window._metric_analysis_session)
+            cached = window._current_video_structural_snapshot_for_inspection(sample_id)
+            self.assertIsNotNone(cached)
+            assert cached is not None
+            self.assertEqual(cached.run_id, kept.run_id)
+        finally:
+            window.close()
+
+    def test_bound_inspection_does_not_reload_snapshot_json_per_frame(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        try:
+            with patch.object(window, "_timing_from_sample_video", return_value=None):
+                self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+            analysis, session = self._bind_structural_inspection(window, sample_id)
+            window._metric_analysis_view_active = True
+            with patch(
+                "actintrack_app.video_structural_orientation_freshness.load_video_structural_orientation_snapshot"
+            ) as load_snapshot:
+                window._show_cropped_preview_frame(0)
+                if len(analysis.frames) > 1:
+                    window._show_cropped_preview_frame(1)
+                cached = window._current_video_structural_snapshot_for_inspection(
+                    sample_id
+                )
+            load_snapshot.assert_not_called()
+            self.assertIs(cached, session.video_structural_snapshot)
+        finally:
+            window.close()
+
     def test_motion_results_remain_when_orientation_snapshot_missing(self) -> None:
         root, sample_id, _stored = self._workspace_with_video(with_nucleus=False)
         window = self._open(root)

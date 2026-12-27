@@ -1619,6 +1619,18 @@ class MainWindow(QMainWindow):
             cached = self.__dict__.get("_tracking_results_by_sample") or {}
             return sample_id in cached
 
+    def _invalidate_video_structural_inspection_cache(self, sample_id: str) -> None:
+        """Drop a bound inspection snapshot so a rerun cannot keep the prior run."""
+        if str(sample_id) != str(self.__dict__.get("_current_sample_id") or ""):
+            return
+        self.__dict__["_metric_analysis_session"] = None
+        self.__dict__["_metric_analysis_orientation"] = None
+        preview = self.__dict__.get("_cropped_preview")
+        if preview is not None and hasattr(preview, "_video_structural_snapshot"):
+            preview._video_structural_snapshot = None
+        if not bool(self.__dict__.get("_metric_analysis_view_active")):
+            self.__dict__["_cropped_preview"] = None
+
     def _current_video_structural_snapshot_for_inspection(self, sample_id: str):
         """Load the current saved video structural snapshot once for inspection."""
         session = self.__dict__.get("_metric_analysis_session")
@@ -2879,13 +2891,13 @@ class MainWindow(QMainWindow):
         self._metrics_inflight.add(sample_id)
         self._update_metric_freshness_label()
         QApplication.processEvents()
+        # Structural-only reruns must drop the inspection cache even when
+        # Metric Analysis is not the active view.
+        self._invalidate_video_structural_inspection_cache(sample_id)
         if run_motion:
             self._tracking_results_by_sample.pop(sample_id, None)
             self._optical_flow_results_by_sample.pop(sample_id, None)
             self._clear_of_flow_cache(sample_id)
-            if sample_id == self.__dict__.get("_current_sample_id"):
-                self.__dict__["_metric_analysis_session"] = None
-                self.__dict__["_metric_analysis_orientation"] = None
         # Video runs must not leave a stale orientation draft implying video orientation.
         if media_type is SampleMediaType.VIDEO:
             self._invalidate_structural_orientation_for_sample(sample_id)
