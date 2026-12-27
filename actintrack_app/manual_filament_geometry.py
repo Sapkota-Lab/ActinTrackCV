@@ -92,6 +92,8 @@ class _HermiteSegment:
     cumulative_start_px: float
     table_u: np.ndarray
     table_s: np.ndarray
+    straight: bool = False
+    linear: bool = False
 
 
 class ManualFilamentCurve:
@@ -122,12 +124,20 @@ class ManualFilamentCurve:
         )
 
     def point_at_arc_length(self, s_px: float) -> np.ndarray:
-        segment_index, u = self._segment_parameter_at_arc_length(s_px)
-        return self.evaluate_segment(segment_index, u)
+        point, _tangent = self.sample_at_arc_length(s_px)
+        return point
 
     def tangent_at_arc_length(self, s_px: float) -> np.ndarray:
+        _point, tangent = self.sample_at_arc_length(s_px)
+        return tangent
+
+    def sample_at_arc_length(self, s_px: float) -> tuple[np.ndarray, np.ndarray]:
+        """Invert arc length once and return both position and analytic tangent."""
         segment_index, u = self._segment_parameter_at_arc_length(s_px)
-        return self.derivative_segment(segment_index, u)
+        return (
+            self.evaluate_segment(segment_index, u),
+            self.derivative_segment(segment_index, u),
+        )
 
     def polyline(self, samples_per_segment: int = 16) -> np.ndarray:
         """Return display vertices along the same curve used for measurement."""
@@ -217,6 +227,8 @@ def build_manual_filament_curve(
                 cumulative_start_px=cumulative,
                 table_u=table_u,
                 table_s=table_s,
+                straight=segment.straight,
+                linear=segment.linear,
             )
         )
         cumulative += length
@@ -415,6 +427,8 @@ def _build_segments(points: np.ndarray) -> tuple[_HermiteSegment, ...]:
             cumulative_start_px=0.0,
             table_u=empty_u,
             table_s=empty_s,
+            straight=True,
+            linear=True,
         )
         return (segment,)
     padded = _reflected_endpoint_neighbors(points)
@@ -432,6 +446,8 @@ def _build_segments(points: np.ndarray) -> tuple[_HermiteSegment, ...]:
                 cumulative_start_px=0.0,
                 table_u=np.zeros(0, dtype=np.float64),
                 table_s=np.zeros(0, dtype=np.float64),
+                straight=_segment_is_straight(points[i], m_start[i], points[i + 1], m_end[i]),
+                linear=_segment_is_linear(points[i], m_start[i], points[i + 1], m_end[i]),
             )
         )
     return tuple(segments)
@@ -460,7 +476,36 @@ def _hermite_derivative(
     m1: np.ndarray,
     u: float,
 ) -> np.ndarray:
-    return _hermite_derivatives(p0, m0, p1, m1, np.array([u], dtype=np.float64))[0]
+    u2 = u * u
+    dh00 = 6.0 * u2 - 6.0 * u
+    dh10 = 3.0 * u2 - 4.0 * u + 1.0
+    dh01 = -6.0 * u2 + 6.0 * u
+    dh11 = 3.0 * u2 - 2.0 * u
+    return dh00 * p0 + dh10 * m0 + dh01 * p1 + dh11 * m1
+
+
+def _segment_is_linear(
+    p0: np.ndarray, m0: np.ndarray, p1: np.ndarray, m1: np.ndarray
+) -> bool:
+    chord = p1 - p0
+    return bool(np.allclose(m0, chord, rtol=0.0, atol=1e-12) and np.allclose(m1, chord, rtol=0.0, atol=1e-12))
+
+
+def _segment_is_straight(
+    p0: np.ndarray, m0: np.ndarray, p1: np.ndarray, m1: np.ndarray
+) -> bool:
+    chord = p1 - p0
+    length = float(np.hypot(chord[0], chord[1]))
+    if length <= _ZERO_LENGTH:
+        return False
+    direction = chord / length
+    if abs(float(m0[0] * direction[1] - m0[1] * direction[0])) > 1e-12:
+        return False
+    if abs(float(m1[0] * direction[1] - m1[1] * direction[0])) > 1e-12:
+        return False
+    if float(m0 @ direction) <= 0.0 or float(m1 @ direction) <= 0.0:
+        return False
+    return True
 
 
 def _hermite_derivatives(
@@ -573,6 +618,16 @@ def _gauss_integral(segment: _HermiteSegment, u0: float, u1: float) -> float:
     return float(np.dot(_GAUSS_WEIGHTS, _speeds(segment, nodes)) * half)
 
 
+def _gauss_integrals(
+    segment: _HermiteSegment, u0: np.ndarray, u1: np.ndarray
+) -> np.ndarray:
+    half = 0.5 * (u1 - u0)
+    mid = 0.5 * (u1 + u0)
+    nodes = mid[:, None] + half[:, None] * _GAUSS_NODES[None, :]
+    speeds = _speeds(segment, nodes.reshape(-1)).reshape(nodes.shape)
+    return (speeds * _GAUSS_WEIGHTS[None, :]).sum(axis=1) * half
+
+
 def _adaptive_length(
     segment: _HermiteSegment,
     u0: float,
@@ -606,16 +661,44 @@ def _interval_length(
     return _adaptive_length(segment, u0, u1, whole, 0)
 
 
+def _straight_length(segment: _HermiteSegment) -> float:
+    return float(np.hypot(*(segment.p1 - segment.p0)))
+
+
 def _measure_segment(
     segment: _HermiteSegment,
 ) -> tuple[float, float, np.ndarray, np.ndarray]:
     table_u = np.linspace(0.0, 1.0, _LENGTH_TABLE_BINS + 1, dtype=np.float64)
+    if segment.straight:
+        total = _straight_length(segment)
+        table_s = _straight_table_lengths(segment, table_u)
+        if not math.isfinite(total) or total < 0.0:
+            raise ArcLengthConvergenceError("Segment arc length is invalid.")
+        return total, 0.0, table_u, table_s
+
+    left = table_u[:-1]
+    right = table_u[1:]
+    mid = 0.5 * (left + right)
+    whole = _gauss_integrals(segment, left, right)
+    first = _gauss_integrals(segment, left, mid)
+    second = _gauss_integrals(segment, mid, right)
+    combined = first + second
+    errors = np.abs(combined - whole)
+    tolerances = _LENGTH_ABS_TOL + _LENGTH_REL_TOL * np.abs(combined)
     table_s = np.zeros(_LENGTH_TABLE_BINS + 1, dtype=np.float64)
     total_error = 0.0
     for index in range(_LENGTH_TABLE_BINS):
-        length, error = _interval_length(
-            segment, float(table_u[index]), float(table_u[index + 1])
-        )
+        if float(errors[index]) <= float(tolerances[index]):
+            length = float(combined[index])
+            error = float(errors[index])
+        else:
+            length, error = _adaptive_length(
+                segment,
+                float(left[index]),
+                float(right[index]),
+                float(whole[index]),
+                0,
+            )
         table_s[index + 1] = table_s[index] + length
         total_error += error
     total = float(table_s[-1])
@@ -624,12 +707,65 @@ def _measure_segment(
     return total, total_error, table_u, table_s
 
 
+def _straight_table_lengths(segment: _HermiteSegment, table_u: np.ndarray) -> np.ndarray:
+    direction = segment.p1 - segment.p0
+    length = float(np.hypot(direction[0], direction[1]))
+    if segment.linear:
+        return table_u * length
+    unit = direction / length
+    table_s = np.zeros(table_u.shape[0], dtype=np.float64)
+    for index, u in enumerate(table_u):
+        point = _hermite(segment.p0, segment.m0, segment.p1, segment.m1, float(u))
+        table_s[index] = float((point - segment.p0) @ unit)
+    table_s[0] = 0.0
+    table_s[-1] = length
+    return table_s
+
+
+def _straight_progress(segment: _HermiteSegment, u: float) -> float:
+    if segment.linear:
+        return float(u) * segment.arc_length_px
+    direction = segment.p1 - segment.p0
+    length = segment.arc_length_px
+    point = _hermite(segment.p0, segment.m0, segment.p1, segment.m1, float(u))
+    return float((point - segment.p0) @ (direction / length))
+
+
+def _straight_speed(segment: _HermiteSegment, u: float) -> float:
+    if segment.linear:
+        return segment.arc_length_px
+    direction = segment.p1 - segment.p0
+    tangent = _hermite_derivative(segment.p0, segment.m0, segment.p1, segment.m1, float(u))
+    return float(tangent @ (direction / segment.arc_length_px))
+
+
+def _length_to_u(segment: _HermiteSegment, u: float) -> float:
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return segment.arc_length_px
+    if segment.straight:
+        return _straight_progress(segment, u)
+    table_u = segment.table_u
+    table_s = segment.table_s
+    index = int(np.searchsorted(table_u, u, side="right") - 1)
+    index = min(max(index, 0), int(table_u.size) - 2)
+    base_u = float(table_u[index])
+    base_s = float(table_s[index])
+    if u <= base_u:
+        return base_s
+    extra, _error = _interval_length(segment, base_u, float(u))
+    return base_s + extra
+
+
 def _invert_segment_arc_length(segment: _HermiteSegment, local_s: float) -> float:
     target = float(local_s)
     if target <= 0.0:
         return 0.0
     if target >= segment.arc_length_px:
         return 1.0
+    if segment.linear:
+        return target / segment.arc_length_px
     table_s = segment.table_s
     table_u = segment.table_u
     if table_s.size < 2:
@@ -644,17 +780,37 @@ def _invert_segment_arc_length(segment: _HermiteSegment, local_s: float) -> floa
         return lo_u
     if abs(hi_s - target) <= _INVERT_ABS_TOL:
         return hi_u
+    span = hi_s - lo_s
+    guess = lo_u if span <= 0.0 else lo_u + (hi_u - lo_u) * ((target - lo_s) / span)
+    u = min(max(guess, lo_u), hi_u)
     for _ in range(_MAX_INVERT_ITERS):
-        mid_u = 0.5 * (lo_u + hi_u)
-        extra = _gauss_integral(segment, lo_u, mid_u)
-        mid_s = lo_s + extra
-        if abs(mid_s - target) <= _INVERT_ABS_TOL or (hi_u - lo_u) <= _INVERT_U_TOL:
-            return mid_u
-        if mid_s < target:
-            lo_u = mid_u
-            lo_s = mid_s
+        current_s = _length_to_u(segment, u)
+        error = current_s - target
+        if abs(error) <= _INVERT_ABS_TOL or (hi_u - lo_u) <= _INVERT_U_TOL:
+            return u
+        if error < 0.0:
+            lo_u = u
+            lo_s = current_s
         else:
-            hi_u = mid_u
+            hi_u = u
+            hi_s = current_s
+        speed = (
+            _straight_speed(segment, u)
+            if segment.straight
+            else float(
+                np.hypot(
+                    *_hermite_derivative(
+                        segment.p0, segment.m0, segment.p1, segment.m1, u
+                    )
+                )
+            )
+        )
+        if speed > _TANGENT_EPS:
+            candidate = u - error / speed
+            if lo_u < candidate < hi_u:
+                u = candidate
+                continue
+        u = 0.5 * (lo_u + hi_u)
     raise ArcLengthConvergenceError(
         "Arc-length inversion did not converge within the bounded search."
     )
@@ -723,9 +879,7 @@ def _sample_curve(
     height, width = curve.image_shape
     samples: list[ManualFilamentSample] = []
     for index, s_px in enumerate(positions):
-        segment_index, u = curve._segment_parameter_at_arc_length(float(s_px))
-        point = curve.evaluate_segment(segment_index, u)
-        tangent = curve.derivative_segment(segment_index, u)
+        point, tangent = curve.sample_at_arc_length(float(s_px))
         x = float(point[0])
         y = float(point[1])
         tangent_xy: tuple[float, float] | None

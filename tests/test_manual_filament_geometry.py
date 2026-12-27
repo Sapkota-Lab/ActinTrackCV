@@ -352,6 +352,37 @@ class ManualFilamentGeometryTests(unittest.TestCase):
         with self.assertRaises(SampleCountLimitError):
             _measure(PATH_13PX, nucleus=NUCLEUS_13PX, spacing_px=1e-8)
 
+    def test_reference_trace_median_reversal_and_single_inversion(self) -> None:
+        points = ((10.0, 20.0), (30.0, 80.0), (90.0, 130.0), (145.0, 140.0), (160.0, 205.0))
+        forward = measure_manual_filament_orientation(
+            points,
+            image_shape=(300, 300),
+            nucleus_xy_px=(0.0, 5.0),
+            spacing_px=5.0,
+        )
+        reverse = measure_manual_filament_orientation(
+            tuple(reversed(points)),
+            image_shape=(300, 300),
+            nucleus_xy_px=(0.0, 5.0),
+            spacing_px=5.0,
+        )
+        self.assertEqual(forward.sample_count, 54)
+        self.assertEqual(reverse.sample_count, 54)
+        self.assertAlmostEqual(
+            forward.median_angle_relative_nucleus_deg, 23.68968375438668, places=12
+        )
+        self.assertAlmostEqual(
+            reverse.median_angle_relative_nucleus_deg,
+            forward.median_angle_relative_nucleus_deg,
+            places=12,
+        )
+        sample = forward.samples[10]
+        point, tangent = forward.curve.sample_at_arc_length(sample.s_px)
+        np.testing.assert_allclose(point, (sample.x_px, sample.y_px), atol=1e-12)
+        self.assertIsNotNone(sample.tangent_xy)
+        assert sample.tangent_xy is not None
+        np.testing.assert_allclose(tangent, sample.tangent_xy, atol=1e-12)
+
     def test_integer_length_ratio_snaps_within_integration_error(self) -> None:
         result = _measure(((1.0, 1.0), (16.0, 1.0)), nucleus=(1.0, 8.0), spacing_px=5.0)
         self.assertEqual(result.sample_count, 3)
