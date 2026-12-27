@@ -81,7 +81,7 @@ class WorkflowSnapshot:
             return False
         caps = self.capabilities
         if caps.is_image:
-            return bool(self.has_nucleus)
+            return bool(self.has_nucleus) and not self._video_nucleus_pending_review
         if self.has_valid_video_timing:
             return True
         return bool(self.has_nucleus) and not self._video_nucleus_pending_review
@@ -114,6 +114,8 @@ class WorkflowSnapshot:
         if caps.is_image:
             if not self.has_nucleus:
                 return "Set the nucleus to run F-actin Orientation"
+            if self._video_nucleus_pending_review:
+                return "Nucleus is pending review"
             return None
         if self.has_valid_video_timing:
             return None
@@ -144,6 +146,8 @@ class WorkflowSnapshot:
         caps = self.capabilities
         if caps.requires_nucleus_for_run and not self.has_nucleus:
             return "Set the nucleus to continue."
+        if caps.is_image and self.has_nucleus and self._video_nucleus_pending_review:
+            return "Nucleus is pending review — F-actin Orientation cannot run."
         if (
             caps.is_video
             and not self.has_valid_video_timing

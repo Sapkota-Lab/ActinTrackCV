@@ -157,7 +157,15 @@ def evaluate_manual_measurement_setup(
         )
     if nucleus is None:
         return ManualMeasurementSetup(False, REASON_NUCLEUS, settings, region_valid, restrict)
-    if nucleus_pending_review or nucleus_requires_alignment_review(nucleus, cutoff):
+    annotation_pending = (
+        str(annotation.get("review_status", "")).strip().lower() == "pending"
+        or bool(annotation.get("requires_review"))
+    )
+    if (
+        nucleus_pending_review
+        or annotation_pending
+        or nucleus_requires_alignment_review(nucleus, cutoff)
+    ):
         return ManualMeasurementSetup(
             False, REASON_NUCLEUS_REVIEW, settings, region_valid, restrict
         )

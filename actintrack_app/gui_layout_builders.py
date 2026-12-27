@@ -997,6 +997,20 @@ def build_roi_preview_panel(window: MainWindow) -> QWidget:
     nucleus_row.addWidget(window.btn_select_nucleus, stretch=1)
     nucleus_row.addWidget(window.btn_clear_nucleus, stretch=1)
     layout.addLayout(nucleus_row)
+    window.lbl_pending_review_hint = QLabel("")
+    window.lbl_pending_review_hint.setWordWrap(True)
+    apply_muted_hint_style(window.lbl_pending_review_hint)
+    window.lbl_pending_review_hint.hide()
+    layout.addWidget(window.lbl_pending_review_hint)
+    window.btn_approve_review = QPushButton("Approve Review")
+    window.btn_approve_review.setToolTip(
+        "Confirm the current cell boundary, Measurement Cutoff, and nucleus. "
+        "Required before F-actin Orientation and manual Filament Orientation."
+    )
+    window.btn_approve_review.clicked.connect(window._on_approve_review)
+    apply_workbench_action_button(window.btn_approve_review, expanding=True)
+    window.btn_approve_review.hide()
+    layout.addWidget(window.btn_approve_review)
     layout.addSpacing(SIDE_PANEL_SECTION_SPACING)
 
     create_tracking_setting_widgets(window)

@@ -832,11 +832,7 @@ class TraceFilamentsDialog(QDialog):
         self.btn_next.setEnabled(video_controls and (not unfinished) and not at_end)
         self.spin_frame.setEnabled(video_controls and not unfinished)
         self.list_tracks.setEnabled(True)
-        setup = evaluate_manual_measurement_setup(
-            self.session.root,
-            self.session.sample_id,
-            document=self.session.document,
-        )
+        setup = self._manual_setup()
         input_error = self._current_settings_input_error()
         run_ready = bool(setup.eligible) and not unfinished and input_error is None
         self.btn_run_metrics.setEnabled(run_ready)
@@ -847,9 +843,7 @@ class TraceFilamentsDialog(QDialog):
         elif input_error is not None:
             self.btn_run_metrics.setToolTip(input_error)
         elif not setup.eligible:
-            self.btn_run_metrics.setToolTip(
-                setup.reason or "Manual measurement setup is incomplete."
-            )
+            self.btn_run_metrics.setToolTip(self._setup_block_reason(setup))
         else:
             self.btn_run_metrics.setToolTip(
                 "Compute saved metrics for this sample. Does not run automatically."
@@ -1059,13 +1053,9 @@ class TraceFilamentsDialog(QDialog):
             QMessageBox.information(self, "Run Metrics", reason)
             self._update_controls()
             return
-        setup = evaluate_manual_measurement_setup(
-            self.session.root,
-            self.session.sample_id,
-            document=self.session.document,
-        )
+        setup = self._manual_setup()
         if not setup.eligible:
-            reason = setup.reason or "Manual measurement setup is incomplete."
+            reason = self._setup_block_reason(setup)
             _set_wrapped_text(self.lbl_measurement, reason)
             self._set_run_outcome("")
             QMessageBox.information(self, "Run Metrics", reason)
@@ -1092,8 +1082,11 @@ class TraceFilamentsDialog(QDialog):
             outcome = MANUAL_ANALYSIS_PATH
         elif manual_ok and (status == "error" or automatic_failed):
             outcome = f"Partial result. {MANUAL_ANALYSIS_PATH}"
-        elif status == "analyzed":
-            outcome = MANUAL_ANALYSIS_PATH
+        elif status == "analyzed" and not manual_ok:
+            setup = self._manual_setup()
+            outcome = self._setup_block_reason(setup) if not setup.eligible else (
+                "Manual Filament Orientation did not complete."
+            )
         elif status == "error":
             outcome = "Run Metrics finished with errors."
         elif status == "running":
@@ -1163,11 +1156,7 @@ class TraceFilamentsDialog(QDialog):
         settings = load_manual_measurement_settings(
             self.session.root, self.session.sample_id
         )
-        setup = evaluate_manual_measurement_setup(
-            self.session.root,
-            self.session.sample_id,
-            document=self.session.document,
-        )
+        setup = self._manual_setup()
         self.edit_spacing.blockSignals(True)
         self.combo_spacing_unit.blockSignals(True)
         self.chk_restrict_region.blockSignals(True)
@@ -1237,12 +1226,50 @@ class TraceFilamentsDialog(QDialog):
         _set_wrapped_text(self.lbl_run_outcome, text)
         self.lbl_run_outcome.setVisible(bool(text))
 
+    def _nucleus_pending_review(self) -> bool:
+        workbench = self._workbench()
+        checker = getattr(workbench, "_sample_nucleus_pending_review", None)
+        if callable(checker):
+            return bool(checker(self.session.sample_id))
+        from actintrack_app.annotation_schema import scientific_annotations_from_annotation
+        from actintrack_app.metadata import get_sample_annotation
+        from actintrack_app.workflow_state import nucleus_requires_alignment_review
+
+        try:
+            ann = get_sample_annotation(self.session.root, self.session.sample_id) or {}
+        except Exception:
+            return False
+        if str(ann.get("review_status", "")).strip().lower() == "pending" or bool(
+            ann.get("requires_review")
+        ):
+            return True
+        nucleus, cutoff = scientific_annotations_from_annotation(ann)
+        return nucleus_requires_alignment_review(nucleus, cutoff)
+
+    def _manual_setup(self):
+        return evaluate_manual_measurement_setup(
+            self.session.root,
+            self.session.sample_id,
+            document=self.session.document,
+            nucleus_pending_review=self._nucleus_pending_review(),
+        )
+
+    def _setup_block_reason(self, setup) -> str:
+        reason = setup.reason or "Manual measurement setup is incomplete."
+        if reason.rstrip(".") == "Nucleus is pending review":
+            return (
+                "Nucleus is pending review. On the workbench, check the cell "
+                "boundary, Measurement Cutoff, and nucleus, then click Approve Review."
+            )
+        return reason
+
     def _manual_result_is_current(self) -> bool:
         inputs = build_manual_measurement_freshness_inputs(
             self.session.root,
             self.session.sample_id,
             source_path=Path(self.session.source_path),
             fallback_frame_count=self.session.frame_count,
+            nucleus_pending_review=self._nucleus_pending_review(),
         )
         freshness = evaluate_manual_measurement_freshness(
             self.session.root, self.session.sample_id, inputs
@@ -1257,15 +1284,11 @@ class TraceFilamentsDialog(QDialog):
         if input_error is not None:
             _set_wrapped_text(self.lbl_measurement, input_error)
             return
-        setup = evaluate_manual_measurement_setup(
-            self.session.root,
-            self.session.sample_id,
-            document=self.session.document,
-        )
+        setup = self._manual_setup()
         if not setup.eligible:
             _set_wrapped_text(
                 self.lbl_measurement,
-                setup.reason or "Manual measurement setup is incomplete.",
+                self._setup_block_reason(setup),
             )
             return
         inputs = build_manual_measurement_freshness_inputs(
@@ -1273,6 +1296,7 @@ class TraceFilamentsDialog(QDialog):
             self.session.sample_id,
             source_path=Path(self.session.source_path),
             fallback_frame_count=self.session.frame_count,
+            nucleus_pending_review=self._nucleus_pending_review(),
         )
         freshness = evaluate_manual_measurement_freshness(
             self.session.root, self.session.sample_id, inputs

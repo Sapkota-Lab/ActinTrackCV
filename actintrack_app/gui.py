@@ -2802,6 +2802,8 @@ class MainWindow(QMainWindow):
             ann = get_sample_annotation(project_root, sample_id) or {}
             if str(ann.get("review_status", "")).strip().lower() == "pending":
                 return True
+            if bool(ann.get("requires_review")):
+                return True
             nucleus, cutoff = scientific_annotations_from_annotation(ann)
             return nucleus_requires_alignment_review(nucleus, cutoff)
         except Exception:
@@ -3049,7 +3051,13 @@ class MainWindow(QMainWindow):
             params = MotionIndexParams()
             of_settings = OpticalFlowSettings()
 
-        run_motion = media_type is SampleMediaType.IMAGE or (
+        image_pending = (
+            media_type is SampleMediaType.IMAGE
+            and self._sample_nucleus_pending_review(sample_id)
+        )
+        run_motion = (
+            media_type is SampleMediaType.IMAGE and not image_pending
+        ) or (
             video_eligibility is not None
             and video_eligibility.motion_eligible
             and params is not None
@@ -3671,6 +3679,7 @@ class MainWindow(QMainWindow):
             self.lbl_workflow_next.setText(hint)
             self.lbl_workflow_next.setVisible(bool(hint))
         self._refresh_nucleus_cutoff_alignment_hint()
+        self._refresh_pending_review_controls()
         if self.__dict__.get("btn_select_nucleus") is not None:
             self.btn_select_nucleus.setEnabled(
                 snap.cell_region_ready and snap.has_cutoff
@@ -3857,7 +3866,10 @@ class MainWindow(QMainWindow):
             (self.__dict__.get("_image_result_stale_by_sample") or {}).get(sid)
         )
         if snap.media_type is SampleMediaType.IMAGE:
-            if image_orientation_stale:
+            if self._sample_nucleus_pending_review(sid):
+                orient_ok = False
+                orientation_note = "Nucleus is pending review"
+            elif image_orientation_stale:
                 orient_ok = False
                 orientation_note = "Outdated — run Metrics again"
             elif orientation is not None and orientation.status != "success":
@@ -4110,6 +4122,11 @@ class MainWindow(QMainWindow):
         self._loaded_annotation_source = ann["annotation_source"]
         self._roi_user_adjusted = False
         self._roi_autosave_pending = False
+        self.__dict__["_force_pending_review"] = False
+        if self._current_sample is not None:
+            self._current_sample["review_status"] = str(
+                ann.get("review_status", "approved")
+            )
         self._metric_error_by_sample.pop(sid, None)
         method_errors = self.__dict__.get("_metric_method_errors_by_sample")
         if isinstance(method_errors, dict):
@@ -4337,6 +4354,78 @@ class MainWindow(QMainWindow):
             return
         label.setText("")
         label.hide()
+
+    def _annotation_review_pending(self, sample_id: str | None = None) -> bool:
+        sid = str(sample_id or self.__dict__.get("_current_sample_id") or "").strip()
+        project_root = self.__dict__.get("_project_root")
+        if not sid or not isinstance(project_root, Path):
+            return False
+        try:
+            ann = get_sample_annotation(project_root, sid) or {}
+        except Exception:
+            return False
+        return (
+            str(ann.get("review_status", "")).strip().lower() == "pending"
+            or bool(ann.get("requires_review"))
+        )
+
+    def _refresh_pending_review_controls(self) -> None:
+        pending = self._annotation_review_pending()
+        alignment = bool(self.__dict__.get("_nucleus_cutoff_alignment_review"))
+        hint = self.__dict__.get("lbl_pending_review_hint")
+        button = self.__dict__.get("btn_approve_review")
+        if hint is not None:
+            if pending and alignment:
+                hint.setText(
+                    "ROI is pending review, and the nucleus is off the cutoff. "
+                    "Click Select Nucleus and place it on the Measurement Cutoff, "
+                    "then click Approve Review."
+                )
+                hint.show()
+            elif pending:
+                hint.setText(
+                    "ROI is pending review. Check the cell boundary, Measurement "
+                    "Cutoff, and nucleus, then click Approve Review."
+                )
+                hint.show()
+            elif alignment:
+                hint.setText("")
+                hint.hide()
+            else:
+                hint.setText("")
+                hint.hide()
+        if button is not None:
+            button.setVisible(pending)
+            button.setEnabled(pending and not alignment)
+
+    def _on_approve_review(self) -> None:
+        if self._project_root is None or self._current_sample is None:
+            return
+        if bool(self.__dict__.get("_nucleus_cutoff_alignment_review")):
+            gui_dialogs.information(
+                self,
+                "Approve Review",
+                "Click Select Nucleus and place the nucleus on the Measurement Cutoff first.",
+            )
+            return
+        sid = str(self._current_sample["sample_id"])
+        ann = get_sample_annotation(self._project_root, sid)
+        if not ann:
+            return
+        updated = dict(ann)
+        updated["review_status"] = "approved"
+        updated["requires_review"] = False
+        save_sample_crop_annotation(
+            self._project_root / METADATA_DIR / CROP_METADATA_JSON, sid, updated
+        )
+        update_samples_csv(
+            self._project_root / METADATA_DIR / SAMPLES_CSV,
+            {"sample_id": sid, "review_status": "approved"},
+        )
+        self._current_sample["review_status"] = "approved"
+        self._sync_workflow_controls()
+        self._update_metric_freshness_label()
+        self._update_sample_results_panel()
 
     def _mark_nucleus_cutoff_alignment_review(self) -> None:
         nucleus = self.__dict__.get("_nucleus_reference")
@@ -5274,6 +5363,25 @@ class MainWindow(QMainWindow):
             previous = get_sample_annotation(
                 project_root, str(current_sample["sample_id"])
             )
+        previously_approved = bool(
+            previous
+            and str(previous.get("review_status", "")).strip().lower() == "approved"
+            and not previous.get("requires_review")
+        )
+        force_pending = bool(self.__dict__.get("_force_pending_review"))
+        needs_review_source = status == STATUS_ROI_PROPAGATED or (
+            status == STATUS_ROI_MARKED
+            and (
+                str(ann.get("annotation_source", "")).startswith("auto_suggested")
+                or str(ann.get("annotation_source", "")).startswith("propagated")
+            )
+        )
+        if force_pending or (needs_review_source and not previously_approved):
+            ann["review_status"] = "pending"
+            ann["requires_review"] = True
+        elif previously_approved and needs_review_source:
+            ann["review_status"] = "approved"
+            ann["requires_review"] = False
         return preserve_manual_measurement_settings(ann, previous)
 
     def _process_kwargs_from_sample(self) -> dict[str, Any]:
@@ -7074,6 +7182,8 @@ class MainWindow(QMainWindow):
         if generated_cell:
             self._loaded_annotation_source = "auto_suggested"
             self._roi_user_adjusted = False
+            if regenerate_cell:
+                self.__dict__["_force_pending_review"] = True
         if sync_overlay:
             self._sync_scientific_overlay()
         self._sync_cell_boundary_slider()
