@@ -24,6 +24,12 @@ from actintrack_app.manual_measurements import (
 )
 from actintrack_app.manual_tracks import _require_safe_id
 from actintrack_app.orientation import OrientationState, RectROI
+from actintrack_app.sample_load_reads import (
+    cached_sample_load_read,
+    file_identity,
+    invalidate_sample_load_read,
+    store_sample_load_read,
+)
 from actintrack_app.schema_compat import draft_manual_measurements_path
 from actintrack_app.utils import METADATA_DIR
 
@@ -68,6 +74,7 @@ def save_manual_measurement_snapshot(
     parsed = _snapshot_from_dict(payload, expected_sample_id=sid)
     path = _resolved_draft_path(root, sid)
     _atomic_write_json(path, _snapshot_to_dict(parsed))
+    invalidate_sample_load_read("manual_measurement_snapshot", path)
     return path
 
 
@@ -77,7 +84,17 @@ def load_manual_measurement_snapshot(
 ) -> ManualMeasurementSnapshot | None:
     sid = _safe_sample_id(sample_id)
     path = _resolved_draft_path(root, sid)
+    hit, cached = cached_sample_load_read("manual_measurement_snapshot", path)
+    if hit:
+        return cached
+    expected_identity = file_identity(path)
     if not path.is_file():
+        store_sample_load_read(
+            "manual_measurement_snapshot",
+            path,
+            None,
+            expected_identity=expected_identity,
+        )
         return None
     try:
         payload = json.loads(
@@ -89,17 +106,25 @@ def load_manual_measurement_snapshot(
             f"Manual measurement snapshot could not be read: {path}"
         ) from exc
     try:
-        return _snapshot_from_dict(payload, expected_sample_id=sid)
+        snapshot = _snapshot_from_dict(payload, expected_sample_id=sid)
     except ManualMeasurementDraftCorruptError:
         raise
     except (TypeError, ValueError, KeyError) as exc:
         raise ManualMeasurementDraftCorruptError(str(exc)) from exc
+    store_sample_load_read(
+        "manual_measurement_snapshot",
+        path,
+        snapshot,
+        expected_identity=expected_identity,
+    )
+    return snapshot
 
 
 def delete_manual_measurement_snapshot(root: Path, sample_id: str) -> None:
     path = draft_manual_measurements_path(root, sample_id)
     if path.is_file():
         path.unlink()
+    invalidate_sample_load_read("manual_measurement_snapshot", path)
 
 
 def _snapshot_to_dict(snapshot: ManualMeasurementSnapshot) -> dict[str, Any]:

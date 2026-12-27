@@ -66,7 +66,12 @@ from actintrack_app.scientific_calibration import (
     ANNOTATION_FIELD_SCIENTIFIC_CALIBRATION,
     SampleScientificCalibration,
 )
-from actintrack_app.utils import IMAGE_EXTENSIONS
+from actintrack_app.sample_load_reads import cached_transition_value, file_identity
+from actintrack_app.schema_compat import (
+    manual_measurement_settings_path,
+    manual_tracks_path,
+)
+from actintrack_app.utils import CROP_METADATA_JSON, IMAGE_EXTENSIONS, METADATA_DIR
 from actintrack_app.video_processing import MediaLoadError, load_image
 from actintrack_app.workflow_state import nucleus_requires_alignment_review
 
@@ -414,6 +419,15 @@ def cheap_video_geometry(path: Path) -> tuple[int, int, int] | None:
 def cheap_source_geometry(path: Path) -> tuple[int, int, int] | None:
     """Return raw size and source count. Still images use the image loader."""
     source = Path(path)
+    identity = file_identity(source)
+    return cached_transition_value(
+        ("source_geometry", identity),
+        lambda: _cheap_source_geometry_uncached(source),
+    )
+
+
+def _cheap_source_geometry_uncached(path: Path) -> tuple[int, int, int] | None:
+    source = Path(path)
     if source.suffix.lower() in IMAGE_EXTENSIONS:
         try:
             frame = load_image(source)
@@ -437,6 +451,44 @@ def build_manual_measurement_freshness_inputs(
     fallback_frame_count: int | None = None,
 ) -> ManualMeasurementRunInputs | None:
     """Build freshness inputs from metadata and container properties only."""
+    root_path = Path(root)
+    source = Path(source_path)
+    geometry = cheap_source_geometry(source)
+    fallback_key = None if fallback_frame_count is None else int(fallback_frame_count)
+    if geometry is not None and int(geometry[2]) > 0:
+        fallback_key = None
+    key = (
+        "manual_freshness_inputs",
+        str(root_path.resolve()),
+        str(sample_id),
+        file_identity(source),
+        file_identity(manual_tracks_path(root_path, sample_id)),
+        file_identity(root_path / METADATA_DIR / CROP_METADATA_JSON),
+        file_identity(manual_measurement_settings_path(root_path, sample_id)),
+        bool(nucleus_pending_review),
+        fallback_key,
+        None if geometry is None else tuple(int(value) for value in geometry),
+    )
+    return cached_transition_value(
+        key,
+        lambda: _build_manual_measurement_freshness_inputs_uncached(
+            root_path,
+            sample_id,
+            source_path=source,
+            nucleus_pending_review=nucleus_pending_review,
+            fallback_frame_count=fallback_frame_count,
+        ),
+    )
+
+
+def _build_manual_measurement_freshness_inputs_uncached(
+    root: Path,
+    sample_id: str,
+    *,
+    source_path: Path,
+    nucleus_pending_review: bool = False,
+    fallback_frame_count: int | None = None,
+) -> ManualMeasurementRunInputs | None:
     geometry = cheap_source_geometry(source_path)
     document = None
     try:

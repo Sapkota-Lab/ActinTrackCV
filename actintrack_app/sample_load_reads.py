@@ -58,6 +58,7 @@ def file_identity(path: Path) -> _FileIdentity:
 class _SampleLoadReadScope:
     def __init__(self) -> None:
         self._entries: dict[tuple[str, str], _CachedRead] = {}
+        self._computed: dict[tuple[Any, ...], Any] = {}
 
     def get(self, kind: str, path: Path) -> tuple[bool, Any]:
         identity = file_identity(path)
@@ -110,11 +111,33 @@ def invalidate_sample_load_read(kind: str, path: Path) -> None:
     if scope is None:
         return
     scope.invalidate(kind, path)
+    scope._computed.clear()
+
+
+def cached_transition_value(key: tuple[Any, ...], factory):
+    """Reuse one computed value inside the active transition scope."""
+    scope = current_sample_load_read_scope()
+    if scope is None:
+        return factory()
+    if key in scope._computed:
+        return scope._computed[key]
+    value = factory()
+    scope._computed[key] = value
+    return value
 
 
 @contextmanager
 def sample_load_read_scope() -> Iterator[None]:
-    """Reuse validated reads for one synchronous sample load."""
+    """Reuse validated reads for one synchronous transition.
+
+    Nested calls reuse the outer scope so a load, freshness pass, and view
+    switch share one cache. The cache is discarded when the outermost scope
+    exits.
+    """
+    existing = _ACTIVE_SCOPE.get()
+    if existing is not None:
+        yield
+        return
     scope = _SampleLoadReadScope()
     token = _ACTIVE_SCOPE.set(scope)
     try:
@@ -122,3 +145,4 @@ def sample_load_read_scope() -> Iterator[None]:
     finally:
         _ACTIVE_SCOPE.reset(token)
         scope._entries.clear()
+        scope._computed.clear()
