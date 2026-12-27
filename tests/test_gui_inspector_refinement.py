@@ -371,9 +371,36 @@ class SampleResultsSpacingTests(unittest.TestCase):
                 SAMPLE_RESULTS_LABEL_VALUE_SPACING - 1,
             )
             if len(value_labels) >= 2:
-                pair_gap = value_labels[1].mapTo(host, QPoint(0, 0)).y() - (
-                    value_labels[0].mapTo(host, QPoint(0, value_labels[0].height())).y()
+                primary = value_labels[0]
+                secondary = value_labels[1]
+                pair_gap = secondary.mapTo(host, QPoint(0, 0)).y() - (
+                    primary.mapTo(host, QPoint(0, primary.height())).y()
                 )
+                if pair_gap > SAMPLE_RESULTS_PAIR_SPACING + 1:
+                    values = primary.parentWidget()
+                    print(
+                        "PAIR_GAP_DIAG"
+                        f" gap={pair_gap}"
+                        f" inspector={win._inspector_host.width()}"
+                        f" results={win._sample_results_host.width()}"
+                        f" host={host.width()}x{host.height()}"
+                        f" metric={metric_label.text()!r}"
+                        f" {metric_label.geometry().getRect()}"
+                        f" hfw={metric_label.heightForWidth(metric_label.width())}"
+                        f" primary={primary.text()!r}"
+                        f" {primary.geometry().getRect()}"
+                        f" hfw={primary.heightForWidth(primary.width())}"
+                        f" hint={primary.sizeHint().width()}x{primary.sizeHint().height()}"
+                        f" secondary={secondary.text()!r}"
+                        f" {secondary.geometry().getRect()}"
+                        f" hfw={secondary.heightForWidth(secondary.width())}"
+                        f" values={values.width()}x{values.height()}"
+                        f" vpol={primary.sizePolicy().verticalPolicy()}/"
+                        f"{secondary.sizePolicy().verticalPolicy()}"
+                        f" font={primary.font().family()}"
+                        f" px={primary.font().pixelSize()}"
+                        f" fm={primary.fontMetrics().height()}"
+                    )
                 self.assertLessEqual(pair_gap, SAMPLE_RESULTS_PAIR_SPACING + 1)
             self.assertIn(f"font-size: {FONT_SIZE_HINT}px", STYLE_SAMPLE_RESULTS_LABEL)
             self.assertIn(f"font-size: {FONT_SIZE_HINT}px", STYLE_SAMPLE_RESULTS_VALUE)
