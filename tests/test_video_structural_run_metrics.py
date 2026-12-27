@@ -541,6 +541,140 @@ class VideoStructuralGuiRunMetricsTests(unittest.TestCase):
         finally:
             window.close()
 
+    def test_opening_workspace_does_not_compute_structural_orientation(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        try:
+            self.assertIsNone(
+                load_video_structural_orientation_snapshot(root, sample_id)
+            )
+            self.assertFalse(draft_tracking_path(root, sample_id).is_file())
+        finally:
+            window.close()
+
+    def test_motion_exception_does_not_skip_structural_orientation(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        window._current_sample_id = None
+        try:
+            with patch(
+                "actintrack_app.gui.dispatch_metrics_compute",
+                side_effect=OSError("test failure"),
+            ):
+                status = window.run_metrics_for_sample_id(sample_id)
+            self.assertEqual(status, "error")
+            snapshot = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(snapshot)
+            assert snapshot is not None
+            self.assertGreater(snapshot.result.scientifically_valid_frame_count, 0)
+            self.assertFalse(draft_tracking_path(root, sample_id).is_file())
+            errors = window._metric_method_errors_by_sample.get(sample_id) or {}
+            self.assertIn("test failure", errors.get("motion", ""))
+            self.assertNotIn("structural", errors)
+        finally:
+            window.close()
+
+    def test_motion_save_failure_does_not_skip_structural_orientation(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        window._current_sample_id = None
+        try:
+            with patch.object(
+                window,
+                "_commit_tracking_result_for_sid",
+                side_effect=OSError("motion save failure"),
+            ):
+                status = window.run_metrics_for_sample_id(sample_id)
+            self.assertEqual(status, "error")
+            self.assertIsNotNone(
+                load_video_structural_orientation_snapshot(root, sample_id)
+            )
+            errors = window._metric_method_errors_by_sample.get(sample_id) or {}
+            self.assertIn("motion save failure", errors.get("motion", ""))
+        finally:
+            window.close()
+
+    def test_structural_exception_does_not_skip_motion(self) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        window._current_sample_id = None
+        try:
+            with patch(
+                "actintrack_app.gui.compute_and_persist_video_structural_orientation",
+                side_effect=OSError("orientation failure"),
+            ):
+                status = window.run_metrics_for_sample_id(sample_id)
+            self.assertEqual(status, "error")
+            self.assertTrue(draft_tracking_path(root, sample_id).is_file())
+            self.assertIsNone(
+                load_video_structural_orientation_snapshot(root, sample_id)
+            )
+            errors = window._metric_method_errors_by_sample.get(sample_id) or {}
+            self.assertIn("orientation failure", errors.get("structural", ""))
+            self.assertNotIn("motion", errors)
+        finally:
+            window.close()
+
+    def test_motion_failure_rerun_keeps_prior_motion_and_refreshes_structural(
+        self,
+    ) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        window._current_sample_id = None
+        try:
+            self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+            first = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(first)
+            assert first is not None
+            tracking_before = draft_tracking_path(root, sample_id).read_text(
+                encoding="utf-8"
+            )
+            with patch(
+                "actintrack_app.gui.dispatch_metrics_compute",
+                side_effect=OSError("test failure"),
+            ):
+                status = window.run_metrics_for_sample_id(sample_id)
+            self.assertEqual(status, "error")
+            self.assertEqual(
+                draft_tracking_path(root, sample_id).read_text(encoding="utf-8"),
+                tracking_before,
+            )
+            again = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(again)
+            assert again is not None
+            self.assertNotEqual(again.run_id, first.run_id)
+            errors = window._metric_method_errors_by_sample.get(sample_id) or {}
+            self.assertIn("test failure", errors.get("motion", ""))
+        finally:
+            window.close()
+
+    def test_structural_failure_rerun_keeps_prior_snapshot_and_refreshes_motion(
+        self,
+    ) -> None:
+        root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
+        window = self._open(root)
+        window._current_sample_id = None
+        try:
+            self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+            first = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(first)
+            assert first is not None
+            with patch(
+                "actintrack_app.gui.compute_and_persist_video_structural_orientation",
+                side_effect=OSError("orientation failure"),
+            ):
+                status = window.run_metrics_for_sample_id(sample_id)
+            self.assertEqual(status, "error")
+            kept = load_video_structural_orientation_snapshot(root, sample_id)
+            self.assertIsNotNone(kept)
+            assert kept is not None
+            self.assertEqual(kept.run_id, first.run_id)
+            self.assertTrue(draft_tracking_path(root, sample_id).is_file())
+            errors = window._metric_method_errors_by_sample.get(sample_id) or {}
+            self.assertIn("orientation failure", errors.get("structural", ""))
+        finally:
+            window.close()
+
     def test_failed_structural_save_does_not_report_silent_success(self) -> None:
         root, sample_id, _stored = self._workspace_with_video(with_nucleus=True)
         window = self._open(root)

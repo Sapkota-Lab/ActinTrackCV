@@ -648,6 +648,7 @@ class MainWindow(QMainWindow):
         # Per-Sample explicit metric compute state (decoupled from the live canvas).
         self._metrics_inflight: set[str] = set()
         self._metric_error_by_sample: dict[str, bool] = {}
+        self._metric_method_errors_by_sample: dict[str, dict[str, str]] = {}
         self._measurement_inspectors: list = []
 
         self._splitter_sizes_before_analysis: list[int] | None = None
@@ -2717,82 +2718,108 @@ class MainWindow(QMainWindow):
         ok_any = False
         motion_failed = False
         structural_failed = False
+        method_errors: dict[str, str] = {}
         run_id = uuid.uuid4().hex
+        valid_mask = None
+        nucleus_xy_px = None
+        cutoff_y_crop = None
+        shared_ready = False
         try:
             valid_mask = self._saved_scientific_valid_mask_for_sample(sample_id, roi)
             nucleus_xy_px = self._saved_nucleus_xy_crop_local(sample_id, roi)
-            cutoff_y_crop = None
             if self._project_root is not None:
                 ann = get_sample_annotation(self._project_root, sample_id)
                 _nucleus, cutoff = scientific_annotations_from_annotation(ann)
                 if cutoff is not None:
                     cutoff_y_crop = cutoff.to_crop_local(roi)
-            if run_motion:
-                compute = dispatch_metrics_compute(
-                    media_type=media_type,
-                    path=path,
-                    orientation=orientation,
-                    roi=roi,
-                    params=params,
-                    of_settings=of_settings,
-                    valid_mask=valid_mask,
-                    nucleus_xy_px=nucleus_xy_px,
-                    sample_id=sample_id,
-                    cutoff_y_crop_px=cutoff_y_crop,
-                    timing=self.__dict__.get("_timing") if media_type is SampleMediaType.VIDEO else None,
-                )
-                if compute.timing is not None and sample_id == self._current_sample_id:
-                    self.__dict__["_timing"] = compute.timing
-                if compute.tracking is not None:
-                    self._commit_tracking_result_for_sid(
-                        sample_id, compute.tracking, params
-                    )
-                if compute.optical_flow is not None:
-                    compute.optical_flow.analysis_run_id = compute.analysis_run_id
-                    self._commit_optical_flow_result_for_sid(
-                        sample_id, compute.optical_flow
-                    )
-                if compute.orientation is not None:
-                    compute.orientation.analysis_run_id = compute.analysis_run_id
-                    self._save_draft_structural_orientation_result(
-                        sample_id,
-                        compute.orientation,
-                    )
-                had_error = compute.had_error
-                ok_any = compute.ok_any
-                if compute.status == "unavailable":
-                    had_error = True
-                    ok_any = False
-                if media_type is SampleMediaType.VIDEO and not compute.ok_any:
-                    motion_failed = True
-            if run_structural:
-                settings = StructuralOrientationSettings()
-                run_inputs = self._video_structural_run_inputs_for_sample(
-                    sample_id,
-                    path=path,
-                    orientation=orientation,
-                    roi=roi,
-                    nucleus_xy_px=nucleus_xy_px,
-                    valid_mask=valid_mask,
-                    settings=settings,
-                )
-                structural = compute_and_persist_video_structural_orientation(
-                    root=self._project_root,
-                    sample_id=sample_id,
-                    run_id=run_id,
-                    run_inputs=run_inputs,
-                )
-                if structural.scientifically_valid_frame_count > 0:
-                    ok_any = True
-                else:
-                    had_error = True
-                    structural_failed = True
-        except Exception:
+            shared_ready = True
+        except Exception as exc:
             had_error = True
+            method_errors["setup"] = str(exc)
+            if run_motion and media_type is SampleMediaType.VIDEO:
+                motion_failed = True
             if run_structural:
                 structural_failed = True
-            if run_motion and media_type is SampleMediaType.VIDEO and not ok_any:
-                motion_failed = True
+        try:
+            if shared_ready and run_motion:
+                try:
+                    compute = dispatch_metrics_compute(
+                        media_type=media_type,
+                        path=path,
+                        orientation=orientation,
+                        roi=roi,
+                        params=params,
+                        of_settings=of_settings,
+                        valid_mask=valid_mask,
+                        nucleus_xy_px=nucleus_xy_px,
+                        sample_id=sample_id,
+                        cutoff_y_crop_px=cutoff_y_crop,
+                        timing=self.__dict__.get("_timing") if media_type is SampleMediaType.VIDEO else None,
+                    )
+                    if compute.timing is not None and sample_id == self._current_sample_id:
+                        self.__dict__["_timing"] = compute.timing
+                    if compute.tracking is not None:
+                        self._commit_tracking_result_for_sid(
+                            sample_id, compute.tracking, params
+                        )
+                    if compute.optical_flow is not None:
+                        compute.optical_flow.analysis_run_id = compute.analysis_run_id
+                        self._commit_optical_flow_result_for_sid(
+                            sample_id, compute.optical_flow
+                        )
+                    if compute.orientation is not None:
+                        compute.orientation.analysis_run_id = compute.analysis_run_id
+                        self._save_draft_structural_orientation_result(
+                            sample_id,
+                            compute.orientation,
+                        )
+                    had_error = had_error or compute.had_error
+                    ok_any = ok_any or compute.ok_any
+                    if compute.status == "unavailable":
+                        had_error = True
+                        ok_any = False
+                    if media_type is SampleMediaType.VIDEO and not compute.ok_any:
+                        motion_failed = True
+                    if compute.error_messages:
+                        method_errors["motion"] = "; ".join(compute.error_messages)
+                    elif motion_failed:
+                        method_errors["motion"] = "Motion metrics failed"
+                except Exception as exc:
+                    had_error = True
+                    motion_failed = True
+                    method_errors["motion"] = str(exc)
+            if shared_ready and run_structural:
+                try:
+                    settings = StructuralOrientationSettings()
+                    run_inputs = self._video_structural_run_inputs_for_sample(
+                        sample_id,
+                        path=path,
+                        orientation=orientation,
+                        roi=roi,
+                        nucleus_xy_px=nucleus_xy_px,
+                        valid_mask=valid_mask,
+                        settings=settings,
+                    )
+                    structural = compute_and_persist_video_structural_orientation(
+                        root=self._project_root,
+                        sample_id=sample_id,
+                        run_id=run_id,
+                        run_inputs=run_inputs,
+                    )
+                    if structural.scientifically_valid_frame_count > 0:
+                        ok_any = True
+                    else:
+                        had_error = True
+                        structural_failed = True
+                        method_errors["structural"] = (
+                            structural.failure_reason
+                            or structural.terminal_decoding_reason
+                            or "Structural orientation failed"
+                        )
+                except Exception as exc:
+                    had_error = True
+                    structural_failed = True
+                    method_errors["structural"] = str(exc)
         finally:
             self._metrics_inflight.discard(sample_id)
             if sample_id != self._current_sample_id:
@@ -2803,6 +2830,13 @@ class MainWindow(QMainWindow):
             or structural_failed
         )
         self._metric_error_by_sample[sample_id] = (had_error and not ok_any) or partial_failure
+        method_error_store = self.__dict__.setdefault(
+            "_metric_method_errors_by_sample", {}
+        )
+        if method_errors:
+            method_error_store[sample_id] = method_errors
+        else:
+            method_error_store.pop(sample_id, None)
         if sample_id == self._current_sample_id:
             self.update_tracking_result_panel(sample_id)
             if bool(self.__dict__.get("_metric_analysis_view_active")):
@@ -3424,6 +3458,9 @@ class MainWindow(QMainWindow):
         self._roi_user_adjusted = False
         self._roi_autosave_pending = False
         self._metric_error_by_sample.pop(sid, None)
+        method_errors = self.__dict__.get("_metric_method_errors_by_sample")
+        if isinstance(method_errors, dict):
+            method_errors.pop(sid, None)
         new_key = self._scientific_state_key_from_annotation(ann)
         media = self._sample_media_type_for_id(sid)
         new_cal_key = calibration_state_key_from_annotation(ann)
