@@ -635,7 +635,13 @@ class InspectorRightMarginTests(unittest.TestCase):
                 )
                 self._assert_inside_content_rect(inspector, interval)
                 self.assertLess(value.height(), 22)
-                self.assertLess(interval.height(), 22)
+                # Qt may wrap the interval with wider system fonts. Require
+                # enough room for the text and at most two compact lines.
+                line = interval.fontMetrics().height()
+                needed = max(line, interval.heightForWidth(interval.width()))
+                details = (interval.size(), interval.sizeHint(), line, needed)
+                self.assertGreaterEqual(interval.height(), needed, details)
+                self.assertLessEqual(interval.height(), 2 * max(line, interval.fontMetrics().lineSpacing()) + 1, details)
                 self._assert_inside_content_rect(inspector, win.slider_cell_boundary)
                 self._assert_inside_content_rect(inspector, win.edit_microns_per_pixel)
                 self._assert_inside_content_rect(inspector, win.btn_metric_analysis)
