@@ -1,8 +1,8 @@
-# Current scientific methods (BUILD2)
+# Current scientific methods (1.2.0)
 
 This is the researcher/developer snapshot of **what ActinTrackCV currently
 measures**. Phase documents remain the historical record; this page describes
-the frozen BUILD2 product.
+the current 1.2.0 researcher source tree.
 
 Do not treat these quantities as validated biological conclusions. They are
 reproducible image measurements under stated definitions and calibration.
@@ -16,7 +16,8 @@ sensitivity only; they do not replace the algorithm.
 Nucleus placement is researcher-authored. Moving the cutoff after a nucleus
 exists preserves the nucleus and marks results for review/staleness as
 implemented. Nucleus is optional for General Movement and Optical Flow, and
-required for Toward Nucleus and F-actin Orientation.
+required for Toward Nucleus, automatic F-actin Orientation, Video F-actin
+Orientation, and Manual Filament Orientation.
 
 ## Calibration
 
@@ -102,8 +103,7 @@ to match numerically. Details:
 
 ## F-actin Orientation (IMAGE)
 
-Structural, not motion. Computed on a static IMAGE sample (not a video first
-frame in the normal workflow). No skeletonization. No multi-frame orientation.
+Structural, not motion. Computed on a static IMAGE sample. No skeletonization.
 
 Method: structure tensor on valid CellRegion/cutoff pixels, with angles
 referred to the nucleus:
@@ -119,8 +119,64 @@ correct, filament quality, or a radial/tangential score.
 The sample summary currently displayed is the **median** nucleus-relative
 angle. Mean coherence is reported as a companion statistic.
 
+A confirmed nucleus is required. Metric Analysis inspects the saved result and
+does not recompute it.
+
 Details: [`R7B_STRUCTURAL_ORIENTATION_INTEGRATION.md`](R7B_STRUCTURAL_ORIENTATION_INTEGRATION.md),
 [`MEDIA1_MEDIA_TYPES_AND_INSPECTION.md`](MEDIA1_MEDIA_TYPES_AND_INSPECTION.md).
+
+## Video F-actin Orientation (VIDEO)
+
+Structural, not motion. Each eligible source frame is measured with the same
+nucleus-relative structure-tensor convention as IMAGE orientation, inside the
+saved crop and scientific mask.
+
+Eligibility is independent of motion metrics. It requires CellRegion, crop,
+cutoff, and a confirmed nucleus that is not pending review. Sample Results
+report:
+
+- **equal-frame median** — median of per-frame median angles
+- **pooled median** — median of accepted local angle samples across frames
+
+Metric Analysis **F-actin Orientation** inspects the saved video snapshot. It
+does not recompute orientation. Frames that cannot be measured stay explicit
+failures rather than invented angles.
+
+## Manual Filament Orientation (IMAGE and VIDEO)
+
+Independent of automatic orientation. The researcher traces named filaments,
+confirms geometry, and sets a positive spacing in px or µm. µm spacing
+requires that sample's explicit µm/pixel. A confirmed nucleus is required and
+must not be pending review.
+
+Restriction to the analysis region defaults on when CellRegion and cutoff are
+valid. When restriction is off, a saved run may use the unrestricted frame
+with no crop.
+
+Each accepted local sample is the confirmed curve tangent at the spacing
+interval, converted to the same 0–90° nucleus-relative axial angle. Sample
+Results report a **pooled median** and an **equal-filaments** median. Missing,
+stale, or failed manual runs show no angle.
+
+Metric Analysis **Manual Filament Orientation** is read-only. It uses the
+current saved manual snapshot and that snapshot's own inputs, maps saved
+points and tangents through the saved orientation and crop, and draws only
+included samples. It does not recompute geometry, connect gaps, or borrow an
+automatic nucleus or overlay. When both automatic and manual results are
+current, Metric Analysis prefers the automatic mode.
+
+Name and color changes do not stale a manual run. Trace geometry, spacing,
+nucleus, restriction, crop, source identity, and calibration do.
+
+## Limitations
+
+- These angles are image measurements, not validated biological conclusions.
+- Automatic and manual orientation are separate methods and are not expected
+  to agree numerically.
+- Manual inspection does not invent missing frames or samples.
+- Shiny is not a parity frontend for Video F-actin Orientation or Manual
+  Filament Orientation.
+- 3D stack analysis remains outside this 2D product path.
 
 ## Analysis aggregation
 

@@ -53,7 +53,7 @@ Zip the **whole** one-folder app (the `.exe` needs the `_internal` folder and
 bundled files next to it — do not zip the `.exe` alone). From the repo root:
 
 ```powershell
-Compress-Archive -Path dist\ActinTrackCV -DestinationPath ActinTrackCV-1.1.1-windows-x64-onefolder.zip -Force
+Compress-Archive -Path dist\ActinTrackCV -DestinationPath ActinTrackCV-1.2.0-windows-x64-onefolder.zip -Force
 ```
 
 Verify the zip contains a top-level `ActinTrackCV\` folder with `ActinTrackCV.exe`
@@ -61,7 +61,7 @@ and `_internal\` inside it.
 
 ## End-user instructions (unsigned)
 
-1. Download `ActinTrackCV-1.1.1-windows-x64-onefolder.zip`.
+1. Download the published Windows zip, currently `ActinTrackCV-1.1.1-windows-x64-onefolder.zip`, until a later release is published. A local 1.2.0 package uses `ActinTrackCV-1.2.0-windows-x64-onefolder.zip`.
 2. Unzip it.
 3. Open the `ActinTrackCV` folder.
 4. Double-click `ActinTrackCV.exe`.

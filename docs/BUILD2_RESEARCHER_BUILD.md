@@ -9,9 +9,9 @@ redesign science or the Workbench.
 Application version is the single string in `actintrack_app/__version__.py`.
 PyInstaller specs, About, and artifact names read that value.
 
-Published GitHub release **v1.1.0** is the prior researcher cut. This
-source tree is **1.1.1**: measurement export and Orientation terminology
-clarifications on top of unchanged v1.1.0 scientific behavior.
+Published GitHub release **v1.1.1** is the prior researcher cut. This
+source tree is **1.2.0**: Video F-actin Orientation and Manual Filament
+Orientation on top of the 1.1.1 motion and IMAGE orientation paths.
 
 Do not reuse the `v1.0.0` artifact names for a new package. Do not tag or
 create a GitHub release until that step is explicitly requested.
@@ -36,7 +36,7 @@ From the repo root, with the same interpreter used for tests:
 ```bash
 python -m pip install -r requirements-build.txt
 bash packaging/macos/build_macos.sh
-ditto -c -k --keepParent dist/ActinTrackCV.app ActinTrackCV-1.1.1-macos-arm64.zip
+ditto -c -k --keepParent dist/ActinTrackCV.app ActinTrackCV-1.2.0-macos-arm64.zip
 ```
 
 `dist/` and `*.zip` are gitignored. Do not commit generated binaries.
@@ -95,6 +95,51 @@ Do not push phase branches unless there is a reason to keep them remotely.
 - Signed/notarized installers
 - 3D stack thickness/depth analysis
 - That Shiny has full parity with the PyQt Workbench
+
+## Draft release notes (1.2.0)
+
+Researcher-facing changes since the published **v1.1.1** GitHub release.
+These notes do not claim biological validation.
+
+- VIDEO samples can compute Video F-actin Orientation independently of motion metrics
+- IMAGE and VIDEO samples can compute Manual Filament Orientation from confirmed traces
+- Metric Analysis can inspect automatic orientation and saved manual orientation
+- Manual inspection is read-only and uses the current saved manual snapshot
+- Stale or missing orientation results show no angle
+- Packaging examples use `1.2.0` artifact names
+
+Not in this build: automatic metadata-derived calibration; matching historical
+ImageJ arbitrary-unit numbers; signed/notarized installers; Shiny parity for
+the new orientation workflows.
+
+## Manual smoke checklist (1.2.0)
+
+IMAGE automatic
+
+- [ ] Import a PNG or TIFF
+- [ ] CellRegion, cutoff, nucleus, µm/pixel
+- [ ] Run Metrics
+- [ ] Sample Results show F-actin Orientation median
+- [ ] Metric Analysis F-actin Orientation shows the saved overlay
+
+VIDEO automatic
+
+- [ ] Import an AVI or MP4
+- [ ] CellRegion, cutoff, confirmed nucleus, calibration
+- [ ] Run Metrics
+- [ ] Sample Results show Video F-actin Orientation equal-frame and pooled medians
+- [ ] Metric Analysis F-actin Orientation inspects saved frames
+- [ ] Motion modes still inspect General Movement / Optical Flow when those runs exist
+
+MANUAL, IMAGE and VIDEO
+
+- [ ] Trace Filaments and confirm at least one filament
+- [ ] Set spacing in px or µm
+- [ ] Run Metrics
+- [ ] Sample Results show manual pooled and equal-filaments medians
+- [ ] Metric Analysis Manual Filament Orientation shows All filaments and one named filament
+- [ ] A stale manual run shows a reason and no angle
+- [ ] When automatic orientation is also current, Metric Analysis opens the automatic mode
 
 ## Draft release notes (1.1.0)
 

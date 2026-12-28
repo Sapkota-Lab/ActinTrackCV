@@ -2,6 +2,11 @@
 
 Post-v1.0.0 researcher workflow.
 
+**Later note (1.2.0):** VIDEO samples can also run Video F-actin Orientation,
+and IMAGE and VIDEO samples can run Manual Filament Orientation. The tables
+below are the MEDIA1 baseline. Current methods:
+[`CURRENT_SCIENTIFIC_METHODS.md`](CURRENT_SCIENTIFIC_METHODS.md).
+
 ## Media classes
 
 | Media | Formats | Metrics |

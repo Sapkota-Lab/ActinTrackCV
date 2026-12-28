@@ -27,15 +27,15 @@ This section describes the **current researcher-facing Workbench**. Historical n
 
 1. Import scientific media into a Condition Group / Sample:
    - **VIDEO:** AVI / MP4 (General Movement, Optical Flow, Toward Nucleus)
-   - **IMAGE:** JPG / JPEG / PNG / TIF / TIFF (structural F-actin Orientation)
+   - **IMAGE:** JPG / JPEG / PNG / TIF / TIFF (structural F-actin Orientation and Manual Filament Orientation)
    Multi-select and drag/drop onto a Condition Group are supported. Groups may mix VIDEO and IMAGE.
 2. Automatic **CellRegion** (Tighter/Broader). Persisted region is reused on selection.
 3. Required **Measurement Cutoff**.
-4. **Nucleus** — optional for General Movement / Optical Flow; required for Toward Nucleus and F-actin Orientation.
+4. **Nucleus** — optional for General Movement / Optical Flow; required for Toward Nucleus, automatic F-actin Orientation, and Manual Filament Orientation.
 5. **Per-sample scientific calibration** (CAL1): acquisition interval (VIDEO; 30 s / 60 s presets) and µm/pixel (IMAGE and VIDEO). Container FPS is playback only.
 6. **Run Metrics** — media-aware:
-   - VIDEO: Template Tracking + Optical Flow (+ Toward Nucleus when nucleus set). **Not** orientation.
-   - IMAGE: structural F-actin Orientation only (nucleus required).
+   - VIDEO: Template Tracking + Optical Flow (+ Toward Nucleus when nucleus set), plus Video F-actin Orientation when nucleus and region setup are eligible, plus Manual Filament Orientation when traces are eligible.
+   - IMAGE: structural F-actin Orientation (nucleus required), plus Manual Filament Orientation when traces are eligible.
 7. **Sample Results / Metric Analysis** inspect that persisted run only (no recompute). Modes follow media capabilities.
 8. **Analysis** aggregates by metric-capable samples (metric-specific `n`). Right-click a Sample Details metric cell → **Show All Measurements**.
 

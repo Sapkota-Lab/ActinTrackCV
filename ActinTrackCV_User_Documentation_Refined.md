@@ -27,7 +27,7 @@ Use this short path when starting a new analysis session.
 2. Select a Condition Group in the left panel.
 3. Choose Sample -> Add Sample, then select VIDEO (AVI/MP4) and/or IMAGE (JPG/JPEG/PNG/TIF/TIFF) files. Each file becomes one Sample in the selected Condition Group.
 4. Confirm the automatic CellRegion. Adjust Tighter/Broader if needed.
-5. Set the Measurement Cutoff. Place a Nucleus when Toward Nucleus or F-actin Orientation is required.
+5. Set the Measurement Cutoff. Place a Nucleus when Toward Nucleus, automatic F-actin Orientation, or Manual Filament Orientation is required.
 6. Set scientific calibration for that Sample: acquisition interval (VIDEO, seconds/frame) and spatial calibration (µm/pixel). Playback FPS is not biological timing.
 7. Click Run Metrics. Review Sample Results, then open Metric Analysis to inspect overlays.
 8. Open Analysis to compare Samples and Condition Groups. Each metric's `n` counts only samples that have that metric.
@@ -51,10 +51,10 @@ On macOS or Linux, `./run_app.sh` is also available. On Windows, use `run_app.ba
 | Data | The imported media file selected by the user for a Sample. The app stores a project-managed internal copy so the workspace can be reopened later. |
 | Cell Boundary | Automatically detected cell outline. This is the scientific analysis region. Sensitivity can be adjusted. |
 | Measurement Cutoff | Required horizontal line. Tracking uses the cell on the side of the cutoff with smaller image y. |
-| Nucleus | Optional center mark on the cutoff. Needed for Toward Nucleus and F-actin Orientation. Not required for General Movement or Optical Flow. |
-| Metric Analysis | Inspection of a persisted metrics run (Template Tracking, Optical Flow, or F-actin Orientation). It does not recompute science. |
-| Sample Results | Concise current metrics beside the video: General Movement, Optical Flow, Toward Nucleus, Orientation, tracks, and timing. |
-| Analysis | Read-only tables that summarize current measurements by Sample and Condition Group: General Movement, Optical Flow, Toward Nucleus, and F-actin Orientation. Historical image-direction metrics are optional. |
+| Nucleus | Optional center mark on the cutoff. Needed for Toward Nucleus, automatic F-actin Orientation, and Manual Filament Orientation. Not required for General Movement or Optical Flow. |
+| Metric Analysis | Inspection of a persisted metrics run (Template Tracking, Optical Flow, F-actin Orientation, or Manual Filament Orientation). It does not recompute science. |
+| Sample Results | Concise current metrics beside the sample: General Movement, Optical Flow, Toward Nucleus, automatic Orientation, Manual Filament Orientation, tracks, and timing. |
+| Analysis | Read-only tables that summarize current measurements by Sample and Condition Group: General Movement, Optical Flow, Toward Nucleus, F-actin Orientation, and Video F-actin Orientation. Historical image-direction metrics are optional. Manual Filament Orientation is reviewed from Analysis → Manual Filament Orientation. |
 | Workspace/project files | The folders and metadata files ActinTrackCV uses to remember Samples, scientific annotations, tracking results, and outputs. |
 
 ---
@@ -122,8 +122,8 @@ Deleting a Sample removes the Sample from the project, including ROI, tracking r
 | Condition Group/Sample list | Select the Condition Group and current Sample. | Right-click a Sample header or data row to rename, delete, or replace the Sample. |
 | Add Sample flow | Choose one or more AVI/MP4 files to create Samples. | Canceling the file picker creates nothing. Partial failures show a summary; successful imports are kept. |
 | Video / setup preview | View the full frame with Cell Boundary, Measurement Cutoff, and optional Nucleus. | Cell Boundary is automatic. Researchers no longer draw a rectangle. |
-| Sample Results | Current General Movement, Optical Flow, Toward Nucleus, and Orientation values. | Toward Nucleus and Orientation require a nucleus. |
-| Metric Analysis | Inspect a persisted run: Template Tracking, Optical Flow, or F-actin Orientation. | Does not recompute science. Missing modes show a message in the preview area. |
+| Sample Results | Current General Movement, Optical Flow, Toward Nucleus, automatic Orientation, and Manual Filament Orientation values. | Toward Nucleus and orientation metrics require a nucleus. |
+| Metric Analysis | Inspect a persisted run: Template Tracking, Optical Flow, F-actin Orientation, or Manual Filament Orientation. | Does not recompute science. Missing modes show a message in the preview area. |
 | Analysis | Read-only tables grouped by Condition Group and Sample. | Opening Analysis does not rerun tracking. |
 | Purge/Cleanup | Advanced project cleanup tools. | Use carefully. These actions are for maintenance and troubleshooting. |
 | Export ROI | Exports the internal computational crop to the `processed/` folder. | Optional sharing/export step, not required to run metrics. |
@@ -238,7 +238,7 @@ Before Run Metrics:
 - Confirm the Cell Boundary follows the cell, including concavities.
 - Set the Measurement Cutoff through the intended analysis limit.
 - If you mark a nucleus, place it on the cutoff. If you later move the cutoff, the nucleus stays put and is shown as needing review until you re-select it.
-- General Movement and Optical Flow do not require a nucleus. Toward Nucleus and F-actin Orientation do.
+- General Movement and Optical Flow do not require a nucleus. Toward Nucleus, automatic F-actin Orientation, Video F-actin Orientation, and Manual Filament Orientation do.
 
 There is no Suggest ROI or Clear ROI researcher action.
 
@@ -251,18 +251,20 @@ Metric Analysis inspects the current persisted metrics run. It does not recomput
 In this mode, the app:
 
 - keeps Explorer, Sample Results, inspection controls, playback, Return to Full Preview, and Run Metrics
-- shows Template Tracking, Optical Flow, or F-actin Orientation overlays from the saved run
+- shows Template Tracking, Optical Flow, F-actin Orientation, or Manual Filament Orientation overlays from the saved run
 - shows a centered message in the preview area when that mode has not been generated
 
 If setup changes after a run, results become outdated. Run Metrics again to create a new run.
 
-F-actin Orientation is a structural 0–90° nucleus-relative angle (0° radial, 90° tangential), not a motion direction. The compact legend stays a fixed UI size and does not scale with the cutoff crop.
+F-actin Orientation is a structural 0–90° nucleus-relative angle (0° radial, 90° tangential), not a motion direction. IMAGE samples use the saved crop. VIDEO samples use Video F-actin Orientation on eligible frames. Manual Filament Orientation inspects confirmed traces only. When both automatic and manual orientation are current, Metric Analysis opens the automatic mode. The compact legend stays a fixed UI size and does not scale with the cutoff crop.
+
+Manual workflow: confirm the nucleus, choose Sample → Trace Filaments, confirm traces, set spacing, Run Metrics, then inspect Manual Filament Orientation. A stale or missing manual result shows a reason and no angle.
 
 ### Controls
 
 | Control | Purpose |
 |---------|---------|
-| Inspection mode | Choose Template Tracking, Optical Flow, or F-actin Orientation. |
+| Inspection mode | Choose Template Tracking, Optical Flow, F-actin Orientation, or Manual Filament Orientation. IMAGE samples offer the two orientation modes. |
 | Play | Start looping the analysis preview. |
 | Pause | Pause playback. |
 | Frame slider | Manually scrub through frames. |
@@ -289,6 +291,8 @@ Metrics are Sample-level image measurements. They are not a claim that every ind
 | Optical Flow | VIDEO. Mean Farnebäck flow magnitude over valid pixels (µm/s). Complementary to sparse tracking; numbers need not match. |
 | Toward Nucleus | VIDEO. Signed radial distance-change speed (µm/s). Positive = toward the nucleus; negative = away. Missing when no nucleus is set. |
 | F-actin Orientation | IMAGE. Structural angle relative to the nucleus (0° radial · 90° tangential). Not a motion direction. Sample summary is the median angle. |
+| Video F-actin Orientation | VIDEO. Same structural angle on eligible frames. Sample Results show equal-frame and pooled medians. |
+| Manual Filament Orientation | IMAGE and VIDEO. Nucleus-relative angle from confirmed manual traces. Sample Results show pooled and equal-filaments medians. |
 | Coherence | 0–1 measure of how strongly local image structure has one dominant orientation. Not accuracy or a radial/tangential score. |
 | Downward Velocity | Historical image-Y metric. Not the same as Toward Nucleus. Optional in Analysis. |
 
@@ -331,7 +335,7 @@ The Analysis view includes:
 | Condition Group Comparison | Ranked group comparison using the same current metrics. |
 | Historical image-direction metrics | Optional. Image-Y downward / OF net-Y values. Hidden until you check **Show historical image-direction metrics**. |
 
-F-actin Orientation is structural (0° radial · 90° tangential), not a motion angle. Toward Nucleus and Orientation require a nucleus annotation. General Movement and Optical Flow do not.
+F-actin Orientation is structural (0° radial · 90° tangential), not a motion angle. Toward Nucleus, automatic Orientation, and Manual Filament Orientation require a nucleus annotation. General Movement and Optical Flow do not. Manual and automatic orientation are independent measurements.
 
 Group values are means of the samples that have that metric. A group can have `n=5` for General Movement and `n=4` for Toward Nucleus. Analysis does not invent missing values.
 
