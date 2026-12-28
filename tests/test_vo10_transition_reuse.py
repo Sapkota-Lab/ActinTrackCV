@@ -35,6 +35,12 @@ from actintrack_app.manual_track_persistence import load_manual_tracks, save_man
 from actintrack_app.manual_tracks import add_track, confirm_frame, new_manual_track_document
 from actintrack_app.metadata import save_sample_crop_annotation
 from actintrack_app.orientation import OrientationState, RectROI
+from actintrack_app.preview_workflow import (
+    DECODE_STATUS_TRUNCATED,
+    IndexedDecodedCrop,
+    SequentialIndexedCropDecodeResult,
+    read_indexed_cropped_frames_from_video,
+)
 from actintrack_app.project_manager import create_project_structure
 from actintrack_app.sample_load_reads import (
     current_sample_load_read_scope,
@@ -455,3 +461,108 @@ class TransitionReuseTests(unittest.TestCase):
         create_project_structure(other)
         window._load_project(other, "switched")
         self.assertIsNone(window.__dict__.get("_metric_preview_reuse"))
+
+    def _select_mode(self, window: MainWindow, mode: str) -> None:
+        index = window.combo_metric_mode.findData(mode)
+        self.assertGreaterEqual(index, 0)
+        window.combo_metric_mode.setCurrentIndex(index)
+        QApplication.processEvents()
+
+    def test_truncated_video_preview_is_shown_but_not_cached(self) -> None:
+        root, sample_id, _stored = self._workspace(video=True)
+        window = self._open(root)
+        self._load_tree(window, sample_id)
+        self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+        self._load_tree(window, sample_id)
+
+        calls = {"decode": 0}
+        orig = read_indexed_cropped_frames_from_video
+
+        def truncated_then_complete(*args, **kwargs):
+            calls["decode"] += 1
+            decoded = orig(*args, **kwargs)
+            if calls["decode"] == 1:
+                prefix = decoded.frames[:1]
+                return SequentialIndexedCropDecodeResult(
+                    frames=tuple(
+                        IndexedDecodedCrop(
+                            frame_index=item.frame_index,
+                            crop=item.crop,
+                            decoded=item.decoded,
+                            failure_reason=item.failure_reason,
+                        )
+                        for item in prefix
+                    ),
+                    reported_frame_count=decoded.reported_frame_count,
+                    decoded_frame_count=len(prefix),
+                    terminal_status=DECODE_STATUS_TRUNCATED,
+                    terminal_reason="Decoded fewer frames than the reported frame count.",
+                    crop_roi=decoded.crop_roi,
+                )
+            return decoded
+
+        with patch(
+            "actintrack_app.gui.read_indexed_cropped_frames_from_video",
+            side_effect=truncated_then_complete,
+        ):
+            self.assertTrue(
+                window.enter_metric_analysis_view_for_current_sample(quiet=True)
+            )
+            self._select_mode(window, "orientation")
+            self.assertIsNotNone(window._cropped_preview)
+            self.assertEqual(len(window._cropped_preview.frames), 1)
+            reused = window.__dict__.get("_metric_preview_reuse") or {}
+            self.assertNotIn("video_orientation", reused)
+
+            window._exit_cropped_preview_mode()
+            self.assertTrue(
+                window.enter_metric_analysis_view_for_current_sample(quiet=True)
+            )
+            self._select_mode(window, "orientation")
+            self.assertGreater(len(window._cropped_preview.frames), 1)
+            reused = window.__dict__.get("_metric_preview_reuse") or {}
+            self.assertIn("video_orientation", reused)
+
+            window._exit_cropped_preview_mode()
+            before = calls["decode"]
+            self.assertTrue(
+                window.enter_metric_analysis_view_for_current_sample(quiet=True)
+            )
+            self._select_mode(window, "orientation")
+            self.assertEqual(calls["decode"], before)
+            self.assertGreater(len(window._cropped_preview.frames), 1)
+
+    def test_preview_reuse_combined_budget_evicts_other_kind(self) -> None:
+        root, sample_id, stored = self._workspace(video=True)
+        window = self._open(root)
+        self._load_tree(window, sample_id)
+        self.assertEqual(window.run_metrics_for_sample_id(sample_id), "analyzed")
+        self._persist_manual(root, sample_id, stored, video=True)
+        self._load_tree(window, sample_id)
+        self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+        self._select_mode(window, "orientation")
+        video_entry = (window.__dict__.get("_metric_preview_reuse") or {}).get(
+            "video_orientation"
+        )
+        self.assertIsNotNone(video_entry)
+        video_bytes = window._preview_reuse_nbytes(video_entry[1]["frames"])
+        self._select_mode(window, INSPECTION_MODE_MANUAL_ORIENTATION)
+        manual_entry = (window.__dict__.get("_metric_preview_reuse") or {}).get("manual")
+        self.assertIsNotNone(manual_entry)
+        manual_bytes = window._preview_reuse_nbytes(manual_entry[1]["frames"])
+        window._exit_cropped_preview_mode()
+        window._release_metric_preview_reuse()
+
+        limit = max(video_bytes, manual_bytes)
+        self.assertGreater(video_bytes + manual_bytes, limit)
+        window.__dict__["_metric_preview_reuse_max_bytes"] = limit
+        self.assertTrue(window.enter_metric_analysis_view_for_current_sample(quiet=True))
+        self._select_mode(window, "orientation")
+        self._select_mode(window, INSPECTION_MODE_MANUAL_ORIENTATION)
+        reused = window.__dict__.get("_metric_preview_reuse") or {}
+        retained = window._preview_reuse_retained_nbytes()
+        self.assertLessEqual(retained, limit)
+        self.assertIn("manual", reused)
+        self.assertNotIn("video_orientation", reused)
+        self.assertIsNotNone(window._cropped_preview)
+        self.assertGreater(len(window._cropped_preview.frames), 0)

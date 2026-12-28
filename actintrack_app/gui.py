@@ -331,6 +331,7 @@ from actintrack_app.video_structural_orientation_persistence import (
     VideoStructuralOrientationSourceIdentity,
 )
 from actintrack_app.preview_workflow import (
+    DECODE_STATUS_COMPLETE,
     CroppedPreviewAnalysis,
     MetricAnalysisInspectionSession,
     analyze_cropped_preview,
@@ -1743,7 +1744,7 @@ class MainWindow(QMainWindow):
                 return None
             if file_identity(path) != source_identity:
                 return None
-            if self._preview_reuse_fits([frame]):
+            if self._preview_reuse_can_retain("image_orientation", [frame]):
                 self._metric_preview_reuse_put(
                     "image_orientation",
                     reuse_key,
@@ -1846,10 +1847,13 @@ class MainWindow(QMainWindow):
             frames, source_indices = preview_frames_from_indexed_decode(decoded.frames)
             if not frames:
                 return None
-            complete = len(frames) == len(decoded.frames)
+            complete = (
+                decoded.terminal_status == DECODE_STATUS_COMPLETE
+                and len(frames) == len(decoded.frames)
+            )
             if file_identity(path) != source_identity:
                 return None
-            if complete and self._preview_reuse_fits(frames):
+            if complete and self._preview_reuse_can_retain("video_orientation", frames):
                 self._metric_preview_reuse_put(
                     "video_orientation",
                     reuse_key,
@@ -1955,7 +1959,7 @@ class MainWindow(QMainWindow):
             and cache is not None
             and cache.is_current
             and not cache.decode_failures
-            and self._preview_reuse_fits(cache.frames_by_source)
+            and self._preview_reuse_can_retain("manual", cache.frames_by_source)
         ):
             self._metric_preview_reuse_put(
                 "manual",
@@ -7236,14 +7240,48 @@ class MainWindow(QMainWindow):
             total += int(getattr(frame, "nbytes", 0) or 0)
         return total
 
-    def _preview_reuse_fits(self, frames: Any) -> bool:
-        limit = int(
+    def _preview_reuse_limit(self) -> int:
+        return int(
             self.__dict__.get(
                 "_metric_preview_reuse_max_bytes",
                 _METRIC_PREVIEW_REUSE_MAX_BYTES,
             )
         )
-        return self._preview_reuse_nbytes(frames) <= limit
+
+    def _preview_reuse_entry_frames(self, entry: Any) -> Any:
+        value = entry[1] if isinstance(entry, tuple) and len(entry) == 2 else entry
+        if isinstance(value, dict):
+            return value.get("frames")
+        return value
+
+    def _preview_reuse_retained_nbytes(self, *, exclude_kind: str | None = None) -> int:
+        bucket = self.__dict__.get("_metric_preview_reuse")
+        if not isinstance(bucket, dict):
+            return 0
+        total = 0
+        for kind, entry in bucket.items():
+            if kind in {"sample_id", "project_root"} or kind == exclude_kind:
+                continue
+            total += self._preview_reuse_nbytes(self._preview_reuse_entry_frames(entry))
+        return total
+
+    def _preview_reuse_can_retain(self, kind: str, frames: Any) -> bool:
+        """Decide retention from current pixels, before any extra cache copy."""
+        incoming = self._preview_reuse_nbytes(frames)
+        limit = self._preview_reuse_limit()
+        if incoming > limit:
+            return False
+        if self._preview_reuse_retained_nbytes(exclude_kind=kind) + incoming <= limit:
+            return True
+        return incoming <= limit
+
+    def _preview_reuse_evict_other_kinds(self, kind: str) -> None:
+        bucket = self.__dict__.get("_metric_preview_reuse")
+        if not isinstance(bucket, dict):
+            return
+        for other in list(bucket):
+            if other not in {kind, "sample_id", "project_root"}:
+                bucket.pop(other, None)
 
     def _metric_preview_reuse_get(self, kind: str, key: tuple) -> Any:
         bucket = self.__dict__.get("_metric_preview_reuse")
@@ -7265,8 +7303,11 @@ class MainWindow(QMainWindow):
         if not sample_id:
             return
         frames = value.get("frames") if isinstance(value, dict) else value
-        if not self._preview_reuse_fits(frames):
+        if not self._preview_reuse_can_retain(kind, frames):
             return
+        incoming = self._preview_reuse_nbytes(frames)
+        if self._preview_reuse_retained_nbytes(exclude_kind=kind) + incoming > self._preview_reuse_limit():
+            self._preview_reuse_evict_other_kinds(kind)
         bucket = self.__dict__.get("_metric_preview_reuse")
         project_root = str(self.__dict__.get("_project_root") or "")
         if (
